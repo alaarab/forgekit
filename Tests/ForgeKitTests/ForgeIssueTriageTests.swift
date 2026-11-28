@@ -20,6 +20,7 @@ final class ForgeIssueTriageTests: XCTestCase {
     func testGitboyEditsAndTriagesSharedPullRequestNumber() async throws {
         let forge: any Forge = GitboyClient(host: .testGitboy, token: "test-token",
                                             session: StubURLProtocol.session())
+        XCTAssertTrue(forge.capabilities.contains(.issueTriage))
         let issue = makeIssue(host: .testGitboy)
         let path = gitboyBase + "/issues/13"
         let labelsPath = gitboyBase + "/labels"
@@ -89,6 +90,7 @@ final class ForgeIssueTriageTests: XCTestCase {
 
     func testGitHubEditsAndTriagesSharedPullRequestNumber() async throws {
         let forge = makeGitHub()
+        XCTAssertTrue(forge.capabilities.contains(.issueTriage))
         let issue = makeIssue(host: .github)
         let path = githubBase + "/issues/13"
         let label = #"{"name":"bug","color":"d73a4a","description":"Needs a fix"}"#
