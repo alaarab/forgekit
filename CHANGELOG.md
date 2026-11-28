@@ -4,6 +4,9 @@
 
 ### Added
 
+- `ForgeUI` adds themeable SwiftUI views for unified diffs, Markdown,
+  highlighted source, and job logs. Logs show ANSI colors, collapse groups,
+  and can follow a live job. The parsers also work on Linux.
 - Watch CI runs through completion with `Forge.watch(run)`. gitboy streams
   pipeline events with reconnect, and GitHub and Linux poll with backoff.
 - Watch agent sessions with `Forge.watch(session)` on gitboy and on GitHub
