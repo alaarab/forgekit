@@ -5,7 +5,7 @@ import Foundation
 /// gitboy issue links: the web page an older server leaves out of its answer.
 enum GitboyIssueURLs {
     static func issue(host: ForgeHost, owner: String, name: String, number: Int) -> URL {
-        URL(string: "https://\(host.domain)/\(segment(owner))/\(segment(name))/issues/\(number)") ?? host.webBase
+        URL(string: "\(host.scheme)://\(host.domain)/\(segment(owner))/\(segment(name))/issues/\(number)") ?? host.webBase
     }
 
     private static func segment(_ value: String) -> String {
@@ -18,15 +18,24 @@ enum GitboyIssueURLs {
 // MARK: - Issue rows
 
 struct GitboyIssueLabelDTO: Decodable, Sendable {
+    let id: String?
     let name: String?
     let color: String?
+    let description: String?
 
-    enum CodingKeys: String, CodingKey { case name, color }
+    enum CodingKeys: String, CodingKey { case id, name, color, description }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.lenient(.id)
         name = c.lenient(.name)
         color = c.lenient(.color)
+        description = c.lenient(.description)
+    }
+
+    var forgeLabel: ForgeLabel? {
+        guard let name, !name.isEmpty else { return nil }
+        return ForgeLabel(name: name, colorHex: Self.hex(color), description: description)
     }
 
     /// gitboy stores colours as "#d73a4a"; the forge contract is bare hex.
@@ -94,6 +103,7 @@ struct GitboyIssueCommentDTO: Decodable, Sendable {
 /// non-null fields.
 struct GitboyIssueDTO: Decodable, Sendable {
     let index: Int?
+    let kind: String?
     let title: String?
     let body: String?
     let state: String?
@@ -107,7 +117,7 @@ struct GitboyIssueDTO: Decodable, Sendable {
     let comments: [GitboyIssueCommentDTO]?
 
     enum CodingKeys: String, CodingKey {
-        case index, title, body, state, labels, assignees, comments
+        case index, kind, title, body, state, labels, assignees, comments
         case authorUsername = "author_username"
         case commentCount = "comment_count"
         case updatedAt = "updated_at"
@@ -118,6 +128,7 @@ struct GitboyIssueDTO: Decodable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         index = c.lenient(.index)
+        kind = c.lenient(.kind)
         title = c.lenient(.title)
         body = c.lenient(.body)
         state = c.lenient(.state)
@@ -142,18 +153,17 @@ extension GitboyIssueDTO {
     /// nil only when the row carries no number at all: nothing can link to it.
     func forgeIssue(repo: ForgeRepo, fallbackComments: Int = 0) -> ForgeIssue? {
         guard let index else { return nil }
-        let webURL = Self.webLink(htmlURL)
-            ?? GitboyIssueURLs.issue(host: repo.host, owner: repo.owner, name: repo.name, number: index)
+        let fallbackURL = kind == "pr"
+            ? GitboyPullURLs.pull(host: repo.host, owner: repo.owner, name: repo.name, number: index)
+            : GitboyIssueURLs.issue(host: repo.host, owner: repo.owner, name: repo.name, number: index)
+        let webURL = Self.webLink(htmlURL) ?? fallbackURL
         return ForgeIssue(
             repo: repo,
             number: index,
             title: title ?? "",
             author: authorUsername ?? "",
             state: issueState,
-            labels: (labels ?? []).compactMap { label -> ForgeLabel? in
-                guard let name = label.name, !name.isEmpty else { return nil }
-                return ForgeLabel(name: name, colorHex: GitboyIssueLabelDTO.hex(label.color))
-            },
+            labels: (labels ?? []).compactMap(\.forgeLabel),
             assignees: (assignees ?? []).compactMap { assignee -> String? in
                 guard let username = assignee.username, !username.isEmpty else { return nil }
                 return username
@@ -284,5 +294,76 @@ extension GitboyClient {
             return []
         }
         return page.items.compactMap { $0.forgeComment }
+    }
+}
+
+extension GitboyClient {
+    public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {
+        var fields: [String: String] = [:]
+        fields["title"] = title
+        fields["body"] = body
+        guard !fields.isEmpty else { return issue }
+        return try await writeIssueTriage(issue, method: "PATCH", fields: fields, bearer: authorization())
+    }
+
+    public func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel] {
+        let bearer = try authorization()
+        var ids: [String] = []
+        if !names.isEmpty {
+            let labels = try await repositoryLabels(issue.repo, bearer: bearer)
+            for name in names {
+                guard let label = labels.first(where: { $0.name?.lowercased() == name.lowercased() }) else {
+                    throw ForgeError.validation("No repository label named \"\(name)\".")
+                }
+                guard let id = label.id else { throw ForgeError.invalidResponse }
+                if !ids.contains(id) { ids.append(id) }
+            }
+        }
+        let updated = try await writeIssueTriage(issue, suffix: "/labels", method: "PUT",
+                                                 fields: ["label_ids": ids], bearer: bearer)
+        return updated.labels
+    }
+
+    public func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue {
+        try await writeIssueTriage(issue, suffix: "/assignees", method: "PUT",
+                                   fields: ["usernames": logins], bearer: authorization())
+    }
+
+    public func labels(in repo: ForgeRepo) async throws -> [ForgeLabel] {
+        try await repositoryLabels(repo, bearer: authorization()).compactMap(\.forgeLabel)
+    }
+
+    public func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws {
+        _ = try await transport.send(Self.issuePath(issue) + "/reactions/\(content.rawValue)",
+                                     method: "PUT", bearer: authorization())
+    }
+
+    public func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws {
+        _ = try await transport.send(Self.issuePath(issue) + "/reactions/\(content.rawValue)",
+                                     method: "DELETE", bearer: authorization())
+    }
+
+    private static func issuePath(_ issue: ForgeIssue) -> String {
+        "\(repoPath(issue.repo))/issues/\(issue.number)"
+    }
+
+    private func repositoryLabels(_ repo: ForgeRepo, bearer: String) async throws -> [GitboyIssueLabelDTO] {
+        let (data, _) = try await transport.send(Self.repoPath(repo) + "/labels", bearer: bearer)
+        guard let labels = try? JSONDecoder().decode([GitboyIssueLabelDTO].self, from: data) else {
+            throw ForgeError.invalidResponse
+        }
+        return labels
+    }
+
+    private func writeIssueTriage(_ issue: ForgeIssue, suffix: String = "", method: String,
+                                  fields: [String: Any], bearer: String) async throws -> ForgeIssue {
+        let payload = try JSONSerialization.data(withJSONObject: fields)
+        let (data, _) = try await transport.send(Self.issuePath(issue) + suffix,
+                                                 method: method, body: payload, bearer: bearer)
+        guard let dto = try? JSONDecoder().decode(GitboyIssueDTO.self, from: data),
+              let updated = dto.forgeIssue(repo: issue.repo, fallbackComments: issue.comments) else {
+            throw ForgeError.invalidResponse
+        }
+        return updated
     }
 }

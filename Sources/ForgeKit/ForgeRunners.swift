@@ -37,6 +37,39 @@ public struct ForgeRunnerJob: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// The machine load a gitboy runner last reported for job placement.
+public struct ForgeRunnerLoad: Codable, Hashable, Sendable {
+    public let cpus: Int
+    /// The machine's one-minute load average.
+    public let load1: Double
+    public let memoryTotal: Int64
+    public let memoryAvailable: Int64?
+    public let runningJobs: Int
+    public let capacity: Int
+    public let interactive: Bool?
+    public let onBattery: Bool?
+
+    public init(cpus: Int, load1: Double, memoryTotal: Int64, memoryAvailable: Int64? = nil,
+                runningJobs: Int, capacity: Int, interactive: Bool? = nil, onBattery: Bool? = nil) {
+        self.cpus = cpus
+        self.load1 = load1
+        self.memoryTotal = memoryTotal
+        self.memoryAvailable = memoryAvailable
+        self.runningJobs = runningJobs
+        self.capacity = capacity
+        self.interactive = interactive
+        self.onBattery = onBattery
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case cpus, load1, capacity, interactive
+        case memoryTotal = "memory_total"
+        case memoryAvailable = "memory_available"
+        case runningJobs = "running_jobs"
+        case onBattery = "on_battery"
+    }
+}
+
 /// One CI runner, normalized so a fleet list renders either host.
 public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
     public let host: ForgeHost
@@ -58,13 +91,23 @@ public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
     public let isEphemeral: Bool
     /// GitHub: always empty — the API doesn't say.
     public let currentJobs: [ForgeRunnerJob]
+    /// gitboy load telemetry, when the server and runner report it.
+    public let load: ForgeRunnerLoad?
+    public let loadReportedAt: Date?
+    public let loadScore: Double?
+    /// The score the server uses to compare runners for placement.
+    public let placementScore: Double?
+    /// Why the runner is holding off on claiming jobs, when reported.
+    public let holdReason: String?
 
     public var id: String { "\(host.id)/runner/\(runnerID)" }
 
     public init(host: ForgeHost, scope: ForgeRunnerScope, runnerID: String, name: String,
                 labels: [String], isOnline: Bool, isPaused: Bool, isBusy: Bool,
                 lastSeenAt: Date?, version: String?, os: String?, capacity: Int?,
-                isEphemeral: Bool, currentJobs: [ForgeRunnerJob]) {
+                isEphemeral: Bool, currentJobs: [ForgeRunnerJob],
+                load: ForgeRunnerLoad? = nil, loadReportedAt: Date? = nil,
+                loadScore: Double? = nil, placementScore: Double? = nil, holdReason: String? = nil) {
         self.host = host
         self.scope = scope
         self.runnerID = runnerID
@@ -79,5 +122,10 @@ public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
         self.capacity = capacity
         self.isEphemeral = isEphemeral
         self.currentJobs = currentJobs
+        self.load = load
+        self.loadReportedAt = loadReportedAt
+        self.loadScore = loadScore
+        self.placementScore = placementScore
+        self.holdReason = holdReason
     }
 }

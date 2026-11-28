@@ -46,12 +46,22 @@ struct GitboyRunnerDTO: Decodable, Sendable {
     let currentJobs: [GitboyRunnerJobDTO]?
     let agentHarnesses: [String]?
     let capabilities: GitboyRunnerCapabilitiesDTO?
+    let load: ForgeRunnerLoad?
+    let loadReportedAt: String?
+    let loadScore: Double?
+    let placementScore: Double?
+    let holdReason: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name, labels, status, version, capacity, host, ephemeral, busy, capabilities
         case lastSeenAt = "last_seen_at"
         case currentJobs = "current_jobs"
         case agentHarnesses = "agent_harnesses"
+        case load
+        case loadReportedAt = "load_reported_at"
+        case loadScore = "load_score"
+        case placementScore = "placement_score"
+        case holdReason = "hold_reason"
     }
 
     init(from decoder: Decoder) throws {
@@ -69,6 +79,11 @@ struct GitboyRunnerDTO: Decodable, Sendable {
         currentJobs = c.lenient(.currentJobs)
         agentHarnesses = c.lenient(.agentHarnesses)
         capabilities = c.lenient(.capabilities)
+        load = c.lenient(.load)
+        loadReportedAt = c.lenient(.loadReportedAt)
+        loadScore = c.lenient(.loadScore)
+        placementScore = c.lenient(.placementScore)
+        holdReason = c.lenient(.holdReason)
     }
 
     /// The harnesses the runner offers, trimmed, without blanks or repeats,
@@ -134,7 +149,12 @@ struct GitboyRunnerMapping {
             os: Self.nonEmpty(dto.host) ?? previous?.os,
             capacity: dto.capacity ?? previous?.capacity,
             isEphemeral: dto.ephemeral ?? previous?.isEphemeral ?? false,
-            currentJobs: jobs)
+            currentJobs: jobs,
+            load: dto.load ?? previous?.load,
+            loadReportedAt: ISO8601Dates.parse(dto.loadReportedAt) ?? previous?.loadReportedAt,
+            loadScore: dto.loadScore ?? previous?.loadScore,
+            placementScore: dto.placementScore ?? previous?.placementScore,
+            holdReason: Self.nonEmpty(dto.holdReason) ?? previous?.holdReason)
     }
 
     func job(from dto: GitboyRunnerJobDTO) -> ForgeRunnerJob? {
