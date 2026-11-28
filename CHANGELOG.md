@@ -4,6 +4,9 @@
 
 ### Added
 
+- `ForgeUI` adds themeable SwiftUI views for unified diffs, Markdown,
+  highlighted source, and job logs. Logs show ANSI colors, collapse groups,
+  and can follow a live job. The parsers also work on Linux.
 - `ForgeKitTesting` provides an in-memory `FixtureForge` with replaceable
   sample data, simulated latency, and one-shot errors for demos and UI tests.
 - Save multiple credentials on one host, select a default account, and remove
