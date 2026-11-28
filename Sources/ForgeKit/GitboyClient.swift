@@ -3,46 +3,34 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Redirects must never carry a gitboy bearer token to another host or over
-/// plain http. Same rule as `GitHubRedirectPolicy`, pinned to the configured
-/// host instead of api.github.com.
+/// Keeps redirects on the configured gitboy origin, including its scheme.
 final class GitboyRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
-    private let name: String
-    private let port: Int?
+    private let origin: ForgeHTTPOrigin?
 
     init(host: ForgeHost) {
-        let parts = Self.split(host.domain)
-        self.name = parts.name
-        self.port = parts.port
+        self.origin = Self.origin(for: host)
         super.init()
     }
 
     static func allows(_ url: URL, host: ForgeHost) -> Bool {
-        let parts = split(host.domain)
-        return allows(url, name: parts.name, port: parts.port)
+        guard let origin = origin(for: host) else { return false }
+        return ForgeHTTPOrigin(url) == origin
     }
 
-    private static func split(_ domain: String) -> (name: String, port: Int?) {
-        let parts = domain.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        let name = parts.first.map(String.init) ?? domain
-        let port = parts.count == 2 ? Int(parts[1]) : nil
-        return (name, port)
-    }
-
-    private static func allows(_ url: URL, name: String, port: Int?) -> Bool {
-        guard url.scheme?.lowercased() == "https",
-              url.user == nil, url.password == nil,
-              url.host?.lowercased() == name.lowercased() else { return false }
-        // A missing port and :443 are the same origin, on both sides: a request
-        // URL drops 443 to nil, while a configured "host:443" keeps it.
-        return (url.port ?? 443) == (port ?? 443)
+    private static func origin(for host: ForgeHost) -> ForgeHTTPOrigin? {
+        guard let address = ForgeHostAddress(host.domain.lowercased()) else { return nil }
+        return ForgeHTTPOrigin(scheme: host.scheme, address: address)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(request.url.map { Self.allows($0, name: name, port: port) } == true ? request : nil)
+        guard let origin, let url = request.url, ForgeHTTPOrigin(url) == origin else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }
 
@@ -50,11 +38,11 @@ final class GitboyRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
 /// percent-encoded instead of being pasted into a path.
 enum GitboyURLs {
     static func web(host: ForgeHost, owner: String, name: String) -> URL {
-        URL(string: "https://\(host.domain)/\(segment(owner))/\(segment(name))") ?? host.webBase
+        URL(string: "\(host.scheme)://\(host.domain)/\(segment(owner))/\(segment(name))") ?? host.webBase
     }
 
     static func avatar(host: ForgeHost, username: String) -> URL {
-        URL(string: "https://\(host.domain)/api/v1/users/\(segment(username))/avatar") ?? host.webBase
+        URL(string: "\(host.scheme)://\(host.domain)/api/v1/users/\(segment(username))/avatar") ?? host.webBase
     }
 
     private static func segment(_ value: String) -> String {
@@ -89,12 +77,51 @@ struct GitboyTransport: Sendable {
               bearer: String?,
               validate: Bool = true,
               limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
+        let request = try makeRequest(path, method: method, query: query, body: body, bearer: bearer)
+        let data: Data
+        let response: URLResponse
+        if let limit {
+            let (bytes, answer) = try await session.forgeBytes(for: request, delegate: redirects)
+            var read = Data()
+            for try await byte in bytes {
+                read.append(byte)
+                if read.count > limit { throw GitboySignInError.responseTooLarge }
+            }
+            data = read
+            response = answer
+        } else {
+            (data, response) = try await session.forgeData(for: request, delegate: redirects)
+        }
+        guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
+        if validate, !(200..<300).contains(http.statusCode) {
+            throw Self.error(status: http.statusCode, headers: http, data: data)
+        }
+        return (data, http)
+    }
+
+    func sendBounded(_ path: String, query: [URLQueryItem], bearer: String,
+                     limit: Int) async throws -> ForgeBoundedResponse {
+        let request = try makeRequest(path, method: "GET", query: query, body: nil, bearer: bearer)
+        let response = try await session.forgeBoundedResponse(for: request, limit: limit, redirects: redirects)
+        guard (200..<300).contains(response.http.statusCode) else {
+            throw Self.error(status: response.http.statusCode, headers: response.http, data: response.data)
+        }
+        return response
+    }
+
+    private func makeRequest(_ path: String, method: String, query: [URLQueryItem],
+                             body: Data?, bearer: String?) throws -> URLRequest {
         // Not appendingPathComponent: query strings would be percent-encoded.
         guard let base = URL(string: path, relativeTo: host.apiBase)?.absoluteURL,
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
             throw ForgeError.invalidResponse
         }
-        if !query.isEmpty { components.queryItems = query }
+        if !query.isEmpty {
+            components.queryItems = query
+            // URLComponents leaves plus signs literal, but the server decodes them as spaces.
+            components.percentEncodedQuery = components.percentEncodedQuery?
+                .replacingOccurrences(of: "+", with: "%2B")
+        }
         guard let url = components.url, GitboyRedirectPolicy.allows(url, host: host) else {
             throw ForgeError.invalidResponse
         }
@@ -110,25 +137,7 @@ struct GitboyTransport: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
-        let data: Data
-        let response: URLResponse
-        if let limit {
-            let (bytes, answer) = try await session.forgeBytes(for: request, delegate: redirects)
-            var read = Data()
-            for try await byte in bytes {
-                read.append(byte)
-                if read.count > limit { throw GitboySignInError.responseTooLarge }
-            }
-            data = read
-            response = answer
-        } else {
-            (data, response) = try await session.data(for: request, delegate: redirects)
-        }
-        guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
-        if validate, !(200..<300).contains(http.statusCode) {
-            throw Self.error(status: http.statusCode, headers: http, data: data)
-        }
-        return (data, http)
+        return request
     }
 
     /// gitboy error bodies are `{"error": "message", "details": …}`. The 403

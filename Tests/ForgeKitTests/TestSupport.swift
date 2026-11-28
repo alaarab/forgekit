@@ -12,6 +12,7 @@ final class StubURLProtocol: URLProtocol {
         let headers: [String: String]
         let body: String
         var redirect: Bool = false
+        var completes: Bool = true
     }
 
     private static let lock = NSLock()
@@ -55,9 +56,11 @@ final class StubURLProtocol: URLProtocol {
     }
 
     static func stub(_ urlContains: String, status: Int,
-                     headers: [String: String] = [:], body: String = "{}", redirect: Bool = false) {
+                     headers: [String: String] = [:], body: String = "{}", redirect: Bool = false,
+                     completes: Bool = true) {
         lock.lock(); defer { lock.unlock() }
-        routes[urlContains, default: []].append(Stubbed(status: status, headers: headers, body: body, redirect: redirect))
+        routes[urlContains, default: []].append(Stubbed(status: status, headers: headers, body: body,
+                                                           redirect: redirect, completes: completes))
     }
 
     static var requests: [(method: String, url: String)] {
@@ -118,7 +121,7 @@ final class StubURLProtocol: URLProtocol {
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(stubbed.body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        if stubbed.completes { client?.urlProtocolDidFinishLoading(self) }
     }
 
     override func stopLoading() {}

@@ -7,7 +7,8 @@ extension GitHubIssueLabelDTO {
         guard let name, !name.isEmpty else { return nil }
         var color = (color ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if color.hasPrefix("#") { color.removeFirst() }
-        return ForgeLabel(name: name, colorHex: color.isEmpty ? nil : color)
+        return ForgeLabel(name: name, colorHex: color.isEmpty ? nil : color,
+                          description: description)
     }
 }
 
@@ -110,5 +111,64 @@ extension GitHubForge {
                                                  number: issue.number,
                                                  state: state)
         return dto.forgeIssue(repo: issue.repo)
+    }
+}
+
+extension GitHubForge {
+    public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {
+        let triage = try issueTriageTransport()
+        guard title != nil || body != nil else { return issue }
+        return try await github {
+            let dto = try await triage.editIssue(owner: issue.repo.owner, repo: issue.repo.name,
+                                                  number: issue.number, title: title, body: body)
+            return dto.forgeIssue(repo: issue.repo)
+        }
+    }
+
+    public func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel] {
+        let triage = try issueTriageTransport()
+        return try await github {
+            try await triage.setIssueLabels(owner: issue.repo.owner, repo: issue.repo.name,
+                                            number: issue.number, names: names)
+        }
+    }
+
+    public func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue {
+        let triage = try issueTriageTransport()
+        return try await github {
+            let dto = try await triage.setIssueAssignees(owner: issue.repo.owner, repo: issue.repo.name,
+                                                         number: issue.number, logins: logins)
+            return dto.forgeIssue(repo: issue.repo)
+        }
+    }
+
+    public func labels(in repo: ForgeRepo) async throws -> [ForgeLabel] {
+        let triage = try issueTriageTransport()
+        return try await github {
+            try await triage.listLabels(owner: repo.owner, repo: repo.name)
+        }
+    }
+
+    public func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws {
+        let triage = try issueTriageTransport()
+        try await github {
+            try await triage.addIssueReaction(owner: issue.repo.owner, repo: issue.repo.name,
+                                              number: issue.number, content: content)
+        }
+    }
+
+    public func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws {
+        let triage = try issueTriageTransport()
+        try await github {
+            try await triage.removeIssueReaction(owner: issue.repo.owner, repo: issue.repo.name,
+                                                 number: issue.number, content: content)
+        }
+    }
+
+    private func issueTriageTransport() throws -> any GitHubIssueTriageTransport {
+        guard let triage = base as? any GitHubIssueTriageTransport else {
+            throw ForgeError.server(status: 0, message: "This GitHub client can't triage issues.")
+        }
+        return triage
     }
 }
