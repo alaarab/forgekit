@@ -22,8 +22,8 @@ It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`CHANGELOG.md`](CHANGELOG.md) for what each version changed.
 
 ForgeKit depends on Foundation only. On Apple platforms it uses Security for
-the gitboy credential Keychain; elsewhere it falls back to an in-memory store
-for tests.
+the credential Keychain. An in-memory credential store is available on every
+platform.
 
 ## Who uses it
 
@@ -55,9 +55,6 @@ loading. Another app says who it is:
 let flow = GitboyDeviceFlow(host: host,
                             clientName: "Example for iPhone",
                             scopes: ["read:user", "read:repo", "write:repo"])
-
-// Its own Keychain service, so two apps never read each other's accounts.
-let store = ForgeKeychainCredentialStore(service: "com.example.app.forge")
 ```
 
 A token pasted by hand carries no scopes or expiry. Ask the host:
@@ -66,6 +63,42 @@ A token pasted by hand carries no scopes or expiry. Ask the host:
 let info = try await GitboyClient(host: host, token: pasted).tokenInfo()
 // info?.scopes, info?.expiresAt
 ```
+
+### Saving credentials
+
+Pass a Keychain service specific to your app, and use the login verified by the
+forge to identify the account:
+
+```swift
+let store = ForgeKeychainCredentialStore(
+    service: "com.example.app.forge",
+    accessibility: .whenUnlockedThisDeviceOnly
+)
+let account = ForgeAccountID(host: host, login: user.login)
+try store.save(credential, for: account)
+let accounts = store.accounts(on: host)
+let saved = store.credential(for: account)
+```
+
+Account logins are case-insensitive. `credential(for: host)` reads the most
+recently saved account on that host, or the account last selected with
+`setDefault(_:)` if no account has been saved since. Use `remove(_:)` to sign
+out of one account. The older host-based methods still work. A host-based
+delete removes the default account, and a host-based save uses the login in
+the credential, with an empty login for credentials without a user.
+
+Keep the same service when upgrading. Existing Keychain credentials move on
+first access. A credential with no login remains available under the empty
+login until a named account is successfully saved on that host.
+
+The default protection is `.afterFirstUnlockThisDeviceOnly`. Use
+`.whenUnlockedThisDeviceOnly` to limit access to when the device is unlocked.
+Saving an account again applies the configured protection to its existing
+item. On macOS, new items use the data-protection Keychain, which uses the
+app's code-signing entitlements to determine access.
+
+Use `ForgeInMemoryCredentialStore()` for storage that lasts only as long as
+the store is retained.
 
 For GitHub requests ForgeKit does not make (file contents, refs), extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,

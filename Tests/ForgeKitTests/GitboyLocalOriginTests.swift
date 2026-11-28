@@ -83,7 +83,8 @@ final class GitboyLocalOriginTests: XCTestCase {
 
         let http = try ForgeHost.gitboy(domain: "[fd00::1]:8080", allowInsecureLocalHTTP: true)
         XCTAssertEqual(try decoder.decode(ForgeHost.self, from: encoder.encode(http)), http)
-        XCTAssertEqual(ForgeKeychainCredentialStore.host(fromID: http.id), http)
+        let item = CredentialItem(key: "\(http.id)|alice", priority: 0)
+        XCTAssertEqual(item.account, ForgeAccountID(host: http, login: "alice"))
 
         for json in [
             #"{"kind":"gitboy","domain":"git.example.com","allowsInsecureLocalHTTP":true}"#,
