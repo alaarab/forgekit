@@ -37,6 +37,7 @@ final class ForgeNotificationsTests: XCTestCase {
 
         let forge = makeGitboy()
         XCTAssertTrue(forge.capabilities.contains(.notifications))
+        XCTAssertEqual(ForgeCapabilities.notifications.rawValue, 1 << 23)
         let page = try await forge.notifications(unreadOnly: false, cursor: nil)
         XCTAssertEqual(page.next, gitboyCursor)
         XCTAssertEqual(page.items.map(\.kind), [.run, .other, .pull])

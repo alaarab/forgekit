@@ -8,9 +8,10 @@ import FoundationNetworking
 public final class GitHubRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
     public static let shared = GitHubRedirectPolicy()
 
+    private static let origin = ForgeHTTPOrigin(GitHubHTTPTransport.apiBase)!
+
     public static func allows(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "api.github.com"
-            && (url.port == nil || url.port == 443) && url.user == nil && url.password == nil
+        ForgeHTTPOrigin(url) == origin
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask,
