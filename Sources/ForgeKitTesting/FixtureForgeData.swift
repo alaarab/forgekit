@@ -20,6 +20,16 @@ extension FixtureForge {
         public var agentSessions: [ForgeAgentSession]
         public var workflows: [ForgeWorkflow]
 
+        public var repositoryLabels: [String: [ForgeLabel]] = [:]
+        public var reactions: [String: Set<ForgeReaction>] = [:]
+        public var notifications: [ForgeNotification] = []
+        public var watchedRepositories: Set<String> = []
+        public var code: [String: RepositoryCode] = [:]
+        public var branchStatuses: [String: [String: ForgeBranchStatus]] = [:]
+        public var rebases: [String: [String: ForgeBranchRebaseResult]] = [:]
+        public var snapshotRuns: [String: ForgeRunDetail] = [:]
+        public var batchResponses: [String: ForgeBatchResponse] = [:]
+
         /// Supply just the collections your app needs.
         public init(user: ForgeUser, repos: [ForgeRepo] = [],
                     pullRequests: [ForgePullRequestDetail] = [],
@@ -42,5 +52,20 @@ extension FixtureForge {
             self.agentSessions = agentSessions
             self.workflows = workflows
         }
+    }
+}
+
+extension FixtureForge {
+    /// Code fixtures for one repository. Versions are keyed by ref.
+    public struct RepositoryCode: Sendable {
+        public var branches: [ForgeBranch] = []
+        public var tags: [ForgeTag] = []
+        public var files: [String: [ForgeFileContent]] = [:]
+        public var readmePaths: [String: String] = [:]
+        public var trees: [String: [String: [ForgeTreeEntry]]] = [:]
+        public var history: [String: [ForgeCommitDetail]] = [:]
+        public var changedPaths: [String: Set<String>] = [:]
+
+        public init() {}
     }
 }

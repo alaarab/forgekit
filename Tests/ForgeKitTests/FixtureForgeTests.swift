@@ -85,6 +85,22 @@ final class FixtureForgeTests: XCTestCase {
         XCTAssertEqual(text.joined(), log)
     }
 
+    func testIssueEditsAreVisibleToProtocolConsumers() async throws {
+        let forge: any Forge = FixtureForge()
+        let repo = try await repository(on: forge)
+        let issue = try await forge.issue(in: repo, number: 12).issue
+
+        let edited = try await forge.edit(issue, title: "Restore upload progress", body: "New details")
+        _ = try await forge.setLabels([], on: edited)
+        _ = try await forge.setAssignees(["casey"], on: edited)
+        let detail = try await forge.issue(in: repo, number: issue.number)
+
+        XCTAssertEqual(detail.issue.title, "Restore upload progress")
+        XCTAssertEqual(detail.body, "New details")
+        XCTAssertEqual(detail.issue.labels, [])
+        XCTAssertEqual(detail.issue.assignees, ["casey"])
+    }
+
     private func repository(on forge: any Forge) async throws -> ForgeRepo {
         let page = try await forge.repos(cursor: nil, query: "trail-notes")
         let repo = try XCTUnwrap(page.items.first)

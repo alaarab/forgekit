@@ -82,7 +82,7 @@ extension FixtureForge.Data {
                                         branch: "fix/offline-sync", requestedBy: user.login, pullRequestNumber: nil,
                                         pullRequestURL: nil, errorCode: nil, createdAt: sessionTime, updatedAt: sessionTime)
 
-        return Self(user: user, repos: [app, site], pullRequests: [brokenPull, readyPull, draft, merged],
+        var fixture = Self(user: user, repos: [app, site], pullRequests: [brokenPull, readyPull, draft, merged],
                     pullComments: [brokenPull.pull.id: [conversation]], pullDiffs: [brokenPull.pull.id: diff],
                     issues: [issue, closedIssue, guideIssue], runs: [running, failed],
                     logs: [
@@ -91,6 +91,30 @@ extension FixtureForge.Data {
                     ],
                     runners: [computerRunner, repoRunner, orgRunner], computers: [computer],
                     agentSessions: [session], workflows: [workflow])
+        fixture.repositoryLabels = [
+            app.id: issue.issue.labels,
+            site.id: guideIssue.issue.labels,
+        ]
+        fixture.notifications = [
+            .init(id: "issue-12", repo: app.fullName, title: issue.issue.title, kind: .issue,
+                  number: issue.issue.number, reason: "assign", isUnread: true,
+                  updatedAt: issue.issue.updatedAt, webURL: issue.issue.webURL),
+        ]
+        let readme = Foundation.Data("# Trail Notes\nAn offline field notebook.\n".utf8)
+        let main = app.defaultBranch
+        var code = FixtureForge.RepositoryCode()
+        code.branches = [.init(name: main, sha: sha, isDefault: true)]
+        code.files[main] = [.init(path: "README.md", ref: main, size: readme.count, data: readme, isTruncated: false)]
+        code.readmePaths[main] = "README.md"
+        code.trees[main] = ["": [.init(name: "README.md", path: "README.md", kind: .file, size: readme.count)]]
+        let commit = ForgeCommit(sha: sha, message: "Start Trail Notes", authorName: user.displayName,
+                                 authorEmail: nil, authoredAt: now, committedAt: now, parents: [])
+        code.history[main] = [.init(commit: commit, diff: nil)]
+        code.changedPaths[sha] = ["README.md"]
+        fixture.code[app.id] = code
+        fixture.branchStatuses[app.id] = [main: .init(branch: main, sha: sha, subject: commit.message,
+                                                       defaultBranch: main, ahead: 0, behind: 0)]
+        return fixture
     }
 
     private static func makePull(in repo: ForgeRepo, number: Int, title: String, body: String, branch: String,

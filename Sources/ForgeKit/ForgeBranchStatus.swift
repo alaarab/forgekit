@@ -13,6 +13,20 @@ public struct ForgeBranchStatus: Codable, Hashable, Sendable {
     public let pipeline: Pipeline?
     public let isProtected: Bool
 
+    public init(branch: String, sha: String, subject: String, defaultBranch: String,
+                ahead: Int? = nil, behind: Int? = nil, pullRequest: PullRequest? = nil,
+                pipeline: Pipeline? = nil, isProtected: Bool = false) {
+        self.branch = branch
+        self.sha = sha
+        self.subject = subject
+        self.defaultBranch = defaultBranch
+        self.ahead = ahead
+        self.behind = behind
+        self.pullRequest = pullRequest
+        self.pipeline = pipeline
+        self.isProtected = isProtected
+    }
+
     enum CodingKeys: String, CodingKey {
         case branch, sha, subject, ahead, behind, pipeline
         case defaultBranch = "default_branch"
@@ -103,6 +117,17 @@ public struct ForgeBranchRebaseResult: Codable, Hashable, Sendable {
     public let wasUpToDate: Bool
     /// Pull request numbers whose queued merges were canceled.
     public let canceledAutoMerges: [Int]
+
+    public init(branch: String, oldSHA: String, newSHA: String, ontoSHA: String,
+                commits: Int, wasUpToDate: Bool, canceledAutoMerges: [Int] = []) {
+        self.branch = branch
+        self.oldSHA = oldSHA
+        self.newSHA = newSHA
+        self.ontoSHA = ontoSHA
+        self.commits = commits
+        self.wasUpToDate = wasUpToDate
+        self.canceledAutoMerges = canceledAutoMerges
+    }
 
     enum CodingKeys: String, CodingKey {
         case branch, commits

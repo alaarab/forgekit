@@ -57,6 +57,70 @@ extension FixtureForge {
         }
     }
 
+    public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {
+        try await updateIssue(issue) { current, _ in
+            Self.issueDetail(current, title: title, body: body)
+        }
+    }
+
+    public func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel] {
+        try await updateIssue(issue) { current, data in
+            let available = data.repositoryLabels[issue.repo.id] ?? []
+            var seen: Set<String> = []
+            let labels = try names.filter { seen.insert($0).inserted }.map { name in
+                try Self.requireValue(available.first { $0.name == name })
+            }
+            return Self.issueDetail(current, labels: labels)
+        }.labels
+    }
+
+    public func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue {
+        try await updateIssue(issue) { current, _ in
+            var seen: Set<String> = []
+            return Self.issueDetail(current, assignees: logins.filter { seen.insert($0).inserted })
+        }
+    }
+
+    public func labels(in repo: ForgeRepo) async throws -> [ForgeLabel] {
+        try await access(.issueTriage, "list repository labels") { data in
+            _ = try Self.requireValue(data.repos.first { $0.id == repo.id })
+            return data.repositoryLabels[repo.id] ?? []
+        }
+    }
+
+    public func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws {
+        try await access(.issueTriage, "add an issue reaction") { data in
+            _ = try Self.requireValue(data.issues.first { $0.issue.id == issue.id })
+            data.reactions[issue.id, default: []].insert(content)
+        }
+    }
+
+    public func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws {
+        try await access(.issueTriage, "remove an issue reaction") { data in
+            _ = try Self.requireValue(data.issues.first { $0.issue.id == issue.id })
+            data.reactions[issue.id]?.remove(content)
+        }
+    }
+
+    private func updateIssue(_ issue: ForgeIssue,
+                             transform: (ForgeIssueDetail, Data) throws -> ForgeIssueDetail) async throws -> ForgeIssue {
+        try await access(.issueTriage, "edit an issue") { data in
+            let index = try Self.requireValue(data.issues.firstIndex { $0.issue.id == issue.id })
+            let result = try transform(data.issues[index], data)
+            data.issues[index] = result
+            return result.issue
+        }
+    }
+
+    private static func issueDetail(_ current: ForgeIssueDetail, title: String? = nil, body: String? = nil,
+                                    labels: [ForgeLabel]? = nil, assignees: [String]? = nil) -> ForgeIssueDetail {
+        let old = current.issue
+        let issue = ForgeIssue(repo: old.repo, number: old.number, title: title ?? old.title, author: old.author,
+                               state: old.state, labels: labels ?? old.labels, assignees: assignees ?? old.assignees,
+                               comments: old.comments, updatedAt: Date(), webURL: old.webURL)
+        return .init(issue: issue, body: body ?? current.body, comments: current.comments)
+    }
+
     private static func updatedIssue(_ issue: ForgeIssue, state: ForgeIssueState, count: Int) -> ForgeIssue {
         .init(repo: issue.repo, number: issue.number, title: issue.title, author: issue.author, state: state,
               labels: issue.labels, assignees: issue.assignees, comments: count,
