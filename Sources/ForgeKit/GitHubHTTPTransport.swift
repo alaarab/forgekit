@@ -46,8 +46,8 @@ public actor GitHubHTTPTransport: GitHubTransport {
     }
 
     public func setToken(_ token: String?) {
+        if self.token != token { watchers.signOut() }
         self.token = token
-        if token == nil { watchers.signOut() }
         // An ETag belongs to what the old token could see.
         etags.removeAll()
     }

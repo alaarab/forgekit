@@ -448,6 +448,20 @@ extension ForgeRunsTests {
         XCTAssertEqual(headers.last?["last-event-id"], "initial")
     }
 
+    func testWatchFallsBackToPollingWhenEventsEndpointIsMissing() async throws {
+        StubURLProtocol.stub(eventsRoute, status: 404, body: "")
+        StubURLProtocol.stub("repos/octo/app/pipelines/7", status: 200,
+                             body: pipelineRow(iid: 7, status: "success"))
+
+        var statuses: [ForgeRunStatus] = []
+        for try await detail in makeGitboy().watch(makeRun(), poller: ForgePoller(sleep: { _ in })) {
+            statuses.append(detail.run.status)
+        }
+
+        XCTAssertEqual(statuses, [.success])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
     func testWatchRefusalsEndWithoutReconnect() async throws {
         let cases: [(Int, String, ForgeError)] = [
             (200, "event: done\ndata: {\"status\":\"access_revoked\"}", .unauthorized("Access to this pipeline was revoked.")),

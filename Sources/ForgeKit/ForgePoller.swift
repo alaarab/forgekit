@@ -6,6 +6,11 @@ struct ForgePoller: Sendable {
         try await Task.sleep(for: .seconds(delay))
     }
 
+    func waitForRateLimit(until: Date?, minimum: TimeInterval) async throws {
+        let wait = until.map { $0.timeIntervalSince(now()) } ?? 60
+        try await sleep(wait.isFinite ? max(minimum, wait) : 60)
+    }
+
     func poll<State: Equatable & Sendable>(
         into continuation: AsyncThrowingStream<State, Error>.Continuation,
         finished: @Sendable (State) -> Bool,
@@ -27,8 +32,7 @@ struct ForgePoller: Sendable {
                     delay = min(delay * 2, 30)
                 }
             } catch ForgeError.rateLimited(let until) {
-                let wait = until.map { $0.timeIntervalSince(now()) } ?? 60
-                try await sleep(wait.isFinite ? max(delay, wait) : 60)
+                try await waitForRateLimit(until: until, minimum: delay)
                 continue
             }
             try await sleep(delay)

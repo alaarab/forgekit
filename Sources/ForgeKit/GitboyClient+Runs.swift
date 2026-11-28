@@ -342,7 +342,13 @@ extension GitboyClient {
                     try await self.run(in: run.repo, id: run.runID)
                 }
                 #else
-                try await self.streamRun(run, into: continuation, poller: poller)
+                do {
+                    try await self.streamRun(run, into: continuation, poller: poller)
+                } catch is GitboyRunEventsUnavailable {
+                    try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
+                        try await self.run(in: run.repo, id: run.runID)
+                    }
+                }
                 #endif
             }
         }
@@ -559,6 +565,9 @@ extension GitboyClient {
             do {
                 if try await pumpRun(run, state: &state, into: continuation) { return }
                 disconnect = ForgeError.invalidResponse
+            } catch ForgeError.rateLimited(let until) {
+                try await poller.waitForRateLimit(until: until, minimum: 1)
+                continue
             } catch let error as URLError {
                 disconnect = error
             }
@@ -581,7 +590,12 @@ extension GitboyClient {
         if let id = state.lastEventID, !id.isEmpty {
             request.setValue(id, forHTTPHeaderField: "Last-Event-ID")
         }
-        let bytes = try await transport.eventBytes(for: request)
+        let bytes: ForgeResponseBytes
+        do {
+            bytes = try await transport.eventBytes(for: request)
+        } catch ForgeError.notFound where state.lastEventID == nil {
+            throw GitboyRunEventsUnavailable()
+        }
         var parser = ForgeSSEParser()
         // Only the final ID acknowledges a change set. Drop any pending events
         // if the connection ends so a resume starts from the same state as the server.
@@ -603,6 +617,8 @@ extension GitboyClient {
         return false
     }
 }
+
+private struct GitboyRunEventsUnavailable: Error {}
 
 private struct GitboyRunWatchState {
     private var pipeline: GitboyRunDTO?

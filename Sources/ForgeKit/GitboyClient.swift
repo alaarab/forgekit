@@ -273,8 +273,8 @@ public actor GitboyClient: Forge {
 
     public func setToken(_ token: String?) {
         guard !invalidated else { return }
+        if self.token != token { watchers.signOut() }
         self.token = token
-        if token?.isEmpty != false { watchers.signOut() }
     }
 
     /// Drops the token permanently and ends active live logs and watches.
