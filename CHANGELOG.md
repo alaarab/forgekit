@@ -8,11 +8,15 @@
   accounts individually.
 - Configure Keychain protection with `ForgeKeychainAccessibility`. Saving an
   account applies the selected accessibility to its item.
-
 - gitboy hosts accept bracketed IPv6 addresses with an optional port.
 - Apps can opt in to plain HTTP for local gitboy hosts. Requests and device
   approval links stay on the configured origin, and saved HTTPS accounts keep
   their existing IDs.
+- Read a gitboy branch's head, divergence, pull request, pipeline and protection.
+- Runner lists include load and hold details when gitboy reports them.
+- Rebase a gitboy branch with a check that its head is still at the expected SHA.
+- Test working-tree changes in gitboy CI without pushing a branch.
+- Batch up to 20 gitboy API reads and get a status and JSON body for each.
 
 ### Upgrading
 

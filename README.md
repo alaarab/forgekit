@@ -13,9 +13,20 @@ What it covers on both hosts: the signed-in user, repositories, issues, pull
 requests (detail, reviews, checks, merge, merge when green, update branch,
 conversation, diff), CI runs, jobs and logs, starting a run, and runners.
 gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
-an issue to an agent on one of your computers).
+an issue to an agent on one of your computers). On gitboy 0.2.0, ForgeKit
+also reads branch status and runner load and hold details, rebases branches,
+tests working-tree snapshots in CI, and batches API reads.
 `forge.capabilities` says what a host can do, so a screen shows or hides a
 control instead of asking which host it is on.
+
+The public `ForgeCapabilities.rawValue` uses these bit positions:
+
+| Capability | Bit |
+| --- | ---: |
+| `.hasBranchStatus` | 18 |
+| `.canRebaseBranch` | 19 |
+| `.canTestSnapshots` | 20 |
+| `.canBatchReads` | 21 |
 
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
@@ -63,6 +74,12 @@ A token pasted by hand carries no scopes or expiry. Ask the host:
 let info = try await GitboyClient(host: host, token: pasted).tokenInfo()
 // info?.scopes, info?.expiresAt
 ```
+
+Branch status and runner lists use `read:repo`. Rebasing and testing a
+snapshot use an account token with `write:repo`. Batch reads use the scopes
+of their individual endpoints. Pass paths such as `/user` and
+`/repos/octo/app/status?branch=main` to `batch(_:)` and check each response's
+status before decoding its JSON body.
 
 ### Saving credentials
 

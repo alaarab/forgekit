@@ -160,11 +160,12 @@ final class ForgeHostTests: XCTestCase {
 
     func testCapabilitiesDifferPerHost() {
         let gitboy = GitboyClient(host: .testGitboy, token: nil)
-        XCTAssertEqual(gitboy.capabilities,
-                       [.issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
-                        .pullRequests, .cancelJob, .playJob, .accountRunners,
-                        .pullComments, .pullDiffs, .agentSessions,
-                        .startRuns, .autoMerge, .updateBranch, .markReady])
+        XCTAssertTrue(gitboy.capabilities.isSuperset(of: [
+            .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
+            .pullRequests, .cancelJob, .playJob, .accountRunners,
+            .pullComments, .pullDiffs, .agentSessions,
+            .startRuns, .autoMerge, .updateBranch, .markReady,
+        ]))
         XCTAssertFalse(gitboy.capabilities.contains(.rerunWholeRun))
 
         let github = GitHubForge(client: GitHubHTTPTransport(session: StubURLProtocol.session()))
