@@ -6,24 +6,65 @@ two hosts, so one set of screens works against either:
 - **GitHub**, through a small `GitHubTransport` (ForgeKit ships
   `GitHubHTTPTransport`, a URLSession implementation with bearer auth and
   origin-pinned redirects).
-- **gitboy**, through `GitboyClient`, including device-flow sign-in.
+- **gitboy**, through `GitboyClient`, including device-flow sign-in, IPv6
+  addresses, and opt-in HTTP for local hosts.
 
-What it covers on both hosts: the signed-in user, repositories, issues, pull
-requests (detail, reviews, checks, merge, merge when green, update branch,
-conversation, diff), CI runs, jobs and logs, starting a run, and runners.
+Both hosts support the signed-in user, repositories, and issues, including
+editing the title and body, replacing labels and assignees, listing repository
+labels, and adding or removing reactions. Both also support pull requests
+(detail, reviews, checks, merge, merge when green, update branch, conversation,
+diff), directory trees, file previews, READMEs, branches, tags, commit history
+and diffs, CI runs, jobs and logs, starting a run, runners, and
+notifications (paged inbox, mark one or all as read, watch or unwatch a
+repository).
 gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
-an issue to an agent on one of your computers).
+an issue to an agent on one of your computers). On gitboy 0.2.0, ForgeKit
+also reads branch status and runner load and hold details, rebases branches,
+tests working-tree snapshots in CI, and batches API reads.
 `forge.capabilities` says what a host can do, so a screen shows or hides a
 control instead of asking which host it is on.
+
+The public `ForgeCapabilities.rawValue` uses these bit positions:
+
+| Capability | Bit |
+| --- | ---: |
+| `.hasBranchStatus` | 18 |
+| `.canRebaseBranch` | 19 |
+| `.canTestSnapshots` | 20 |
+| `.canBatchReads` | 21 |
+| `.issueTriage` | 22 |
+| `.notifications` | 23 |
+| `.codeBrowsing` | 24 |
 
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
 [`CHANGELOG.md`](CHANGELOG.md) for what each version changed.
 
 ForgeKit depends on Foundation only. On Apple platforms it uses Security for
-the gitboy credential Keychain; elsewhere it falls back to an in-memory store
-for tests. The separate ForgeUI product adds reusable SwiftUI views for diffs,
+the credential Keychain. An in-memory credential store is available on every
+platform. The separate ForgeUI product adds reusable SwiftUI views for diffs,
 Markdown, source code, and job logs.
+
+## Browsing code
+
+Check `forge.capabilities.contains(.codeBrowsing)` before offering code browsing.
+An empty tree path lists the root, and a nil ref uses the default branch.
+Pass `ForgePage.next` back as the cursor to continue listing branches, tags
+or commits. Commit history can be filtered by path. GitHub limits directory
+listings to 1,000 entries.
+
+`file(in:ref:path:)` reads a preview of up to 1 MiB. Pass `maxBytes` to
+choose another limit. The result contains the bytes, the full size when known,
+and a truncation flag. `text` is available for UTF-8 previews. Binary
+detection covers the bytes read. gitboy file previews use its media route,
+which can serve linked Git LFS objects. Host file size limits still apply.
+
+`readme(in:ref:)` returns nil when the host responds with a 404. Other errors
+are thrown. A commit detail's diff can be nil when the host omits a large diff.
+
+gitboy tokens need `read:repo` and fine-grained GitHub tokens need repository
+Contents read permission. Apps with a custom GitHub transport can implement
+`GitHubCodeTransport` to enable code browsing.
 
 ## Who uses it
 
@@ -34,6 +75,19 @@ Markdown, source code, and job logs.
 
 ## Using it from your own app
 
+gitboy hosts use HTTPS by default. Put IPv6 literals in brackets and add a
+port when needed. For a trusted local instance, explicitly opt in to HTTP.
+
+```swift
+let host = try ForgeHost.gitboy(domain: "[fd00::1]:8443")
+let localHost = try ForgeHost.gitboy(domain: "http://gitboy.local:8080",
+                                   allowInsecureLocalHTTP: true)
+```
+
+The HTTP option accepts loopback, private and link-local addresses, `.local`
+names, and single-label names. The server's configured external URL must match
+the chosen scheme, host, and port for device-flow approval.
+
 The defaults are Phren for iPhone's, because its saved credentials must keep
 loading. Another app says who it is:
 
@@ -42,10 +96,18 @@ loading. Another app says who it is:
 let flow = GitboyDeviceFlow(host: host,
                             clientName: "Example for iPhone",
                             scopes: ["read:user", "read:repo", "write:repo"])
-
-// Its own Keychain service, so two apps never read each other's accounts.
-let store = ForgeKeychainCredentialStore(service: "com.example.app.forge")
 ```
+
+For gitboy notifications, listing uses `read:user`. Repository items also
+need `read:repo`, and issue and pull request items need `read:issue`. Add
+`write:user` to your requested scopes to mark notifications as read or change
+repository watches. Changing a watch also requires `read:repo`.
+
+ForgeKit takes a caller-supplied GitHub token. For notifications, use a classic
+token with the `notifications` scope. The classic `repo` scope includes that
+access. Check `.notifications` in `forge.capabilities`. If you supply your
+own GitHub transport, it must conform to `GitHubNotificationTransport` to
+expose the inbox.
 
 A token pasted by hand carries no scopes or expiry. Ask the host:
 
@@ -54,9 +116,63 @@ let info = try await GitboyClient(host: host, token: pasted).tokenInfo()
 // info?.scopes, info?.expiresAt
 ```
 
-For GitHub requests ForgeKit does not make (file contents, refs), extend
+Branch status and runner lists use `read:repo`. Rebasing and testing a
+snapshot use an account token with `write:repo`. Batch reads use the scopes
+of their individual endpoints. Pass paths such as `/user` and
+`/repos/octo/app/status?branch=main` to `batch(_:)` and check each response's
+status before decoding its JSON body.
+
+### Saving credentials
+
+Pass a Keychain service specific to your app, and use the login verified by the
+forge to identify the account:
+
+```swift
+let store = ForgeKeychainCredentialStore(
+    service: "com.example.app.forge",
+    accessibility: .whenUnlockedThisDeviceOnly
+)
+let account = ForgeAccountID(host: host, login: user.login)
+try store.save(credential, for: account)
+let accounts = store.accounts(on: host)
+let saved = store.credential(for: account)
+```
+
+Account logins are case-insensitive. `credential(for: host)` reads the most
+recently saved account on that host, or the account last selected with
+`setDefault(_:)` if no account has been saved since. Use `remove(_:)` to sign
+out of one account. The older host-based methods still work. A host-based
+delete removes the default account, and a host-based save uses the login in
+the credential, with an empty login for credentials without a user.
+
+Keep the same service when upgrading. Existing Keychain credentials move on
+first access. A credential with no login remains available under the empty
+login until a named account is successfully saved on that host.
+
+The default protection is `.afterFirstUnlockThisDeviceOnly`. Use
+`.whenUnlockedThisDeviceOnly` to limit access to when the device is unlocked.
+Saving an account again applies the configured protection to its existing
+item. On macOS, new items use the data-protection Keychain, which uses the
+app's code-signing entitlements to determine access.
+
+Use `ForgeInMemoryCredentialStore()` for storage that lasts only as long as
+the store is retained.
+
+For additional GitHub requests, extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
 redirect and throttling rules exist once.
+
+## Issue triage
+
+Use `.issueTriage` to show issue editing controls. On GitHub, a custom
+transport can provide these operations by conforming to
+`GitHubIssueTriageTransport`. Both hosts accept pull request numbers in
+`issue(in:number:)`, so the returned issue can also be edited, assigned,
+labeled or reacted to.
+
+Gitboy tokens need `read:issue` to list repository labels and `write:issue`
+for changes. Replacing labels by name uses both scopes. Editing a pull
+request's title or body also requires `write:repo`.
 
 ## ForgeUI
 
