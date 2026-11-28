@@ -177,18 +177,21 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Mark a draft pull request ready for review.
     public static let markReady     = ForgeCapabilities(rawValue: 1 << 17)
 
+    /// Browse repository files, refs and commit history.
+    public static let codeBrowsing  = ForgeCapabilities(rawValue: 1 << 18)
+
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
         .issues, .pipelines, .rerunWholeRun, .retryFailed, .runners,
         .pullRequests, .pullComments, .pullDiffs,
-        .startRuns, .autoMerge, .updateBranch, .markReady,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .codeBrowsing,
     ]
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
         .pullRequests, .cancelJob, .playJob, .accountRunners,
         .pullComments, .pullDiffs, .agentSessions,
-        .startRuns, .autoMerge, .updateBranch, .markReady,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .codeBrowsing,
     ]
 }
 
@@ -335,11 +338,59 @@ public protocol Forge: Sendable {
     func updateBranch(of pull: ForgePullRequest, expectedHeadSHA: String) async throws
     /// Mark a draft ready for review.
     func markReady(_ pull: ForgePullRequest) async throws
+
+    /// List a directory at `ref` (nil uses the default branch). An empty path lists the root.
+    func tree(in repo: ForgeRepo, ref: String?, path: String) async throws -> [ForgeTreeEntry]
+    /// Read up to `maxBytes` of a file. The byte limit must be positive.
+    func file(in repo: ForgeRepo, ref: String?, path: String, maxBytes: Int) async throws -> ForgeFileContent
+    /// Read the repository README with the default file limit. A 404 returns nil.
+    func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent?
+    /// List branches, starting after `cursor` when provided.
+    func branches(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeBranch>
+    /// List tags, starting after `cursor` when provided.
+    func tags(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeTag>
+    /// List commits at `ref` (nil uses the default branch), optionally filtered by path.
+    func commits(in repo: ForgeRepo, ref: String?, path: String?, cursor: String?) async throws -> ForgePage<ForgeCommit>
+    /// Read a commit and its diff.
+    func commit(in repo: ForgeRepo, sha: String) async throws -> ForgeCommitDetail
 }
 
 extension Forge {
     private func refuse<T>(_ what: String) throws -> T {
         throw ForgeError.server(status: 0, message: "This host can't \(what).")
+    }
+
+    public func tree(in repo: ForgeRepo, ref: String?, path: String) async throws -> [ForgeTreeEntry] {
+        try refuse("list repository files")
+    }
+
+    public func file(in repo: ForgeRepo, ref: String?, path: String, maxBytes: Int) async throws -> ForgeFileContent {
+        try refuse("read repository files")
+    }
+
+    /// Read a file with the default 1 MiB limit.
+    public func file(in repo: ForgeRepo, ref: String? = nil, path: String) async throws -> ForgeFileContent {
+        try await file(in: repo, ref: ref, path: path, maxBytes: ForgeFileContent.defaultMaxBytes)
+    }
+
+    public func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent? {
+        try refuse("read repository READMEs")
+    }
+
+    public func branches(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeBranch> {
+        try refuse("list branches")
+    }
+
+    public func tags(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeTag> {
+        try refuse("list tags")
+    }
+
+    public func commits(in repo: ForgeRepo, ref: String?, path: String?, cursor: String?) async throws -> ForgePage<ForgeCommit> {
+        try refuse("list commits")
+    }
+
+    public func commit(in repo: ForgeRepo, sha: String) async throws -> ForgeCommitDetail {
+        try refuse("read commits")
     }
 
     public func comments(on pull: ForgePullRequest) async throws -> [ForgeComment] {
