@@ -10,7 +10,9 @@ two hosts, so one set of screens works against either:
 
 What it covers on both hosts: the signed-in user, repositories, issues, pull
 requests (detail, reviews, checks, merge, merge when green, update branch,
-conversation, diff), CI runs, jobs and logs, starting a run, and runners.
+conversation, diff), CI runs, jobs and logs, starting a run, runners, and
+notifications (paged inbox, mark one or all as read, watch or unwatch a
+repository).
 gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
 an issue to an agent on one of your computers).
 `forge.capabilities` says what a host can do, so a screen shows or hides a
@@ -45,6 +47,17 @@ let flow = GitboyDeviceFlow(host: host,
 // Its own Keychain service, so two apps never read each other's accounts.
 let store = ForgeKeychainCredentialStore(service: "com.example.app.forge")
 ```
+
+For gitboy notifications, listing uses `read:user`. Repository items also
+need `read:repo`, and issue and pull request items need `read:issue`. Add
+`write:user` to your requested scopes to mark notifications as read or change
+repository watches. Changing a watch also requires `read:repo`.
+
+ForgeKit takes a caller-supplied GitHub token. For notifications, use a classic
+token with the `notifications` scope. The classic `repo` scope includes that
+access. Check `.notifications` in `forge.capabilities`. If you supply your
+own GitHub transport, it must conform to `GitHubNotificationTransport` to
+expose the inbox.
 
 A token pasted by hand carries no scopes or expiry. Ask the host:
 

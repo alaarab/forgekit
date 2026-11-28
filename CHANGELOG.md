@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Open the notifications inbox on gitboy and GitHub, page through unread or
+  all items, mark one or all as read, and watch or unwatch a repository.
+- gitboy's device-flow defaults still match Phren for iPhone's shipped scopes.
+  Apps opt in to `write:user` to mark notifications as read or change watches.
+  GitHub notifications use the classic `notifications` or `repo` scope.
+
 ## 0.3.4
 
 ### Added
