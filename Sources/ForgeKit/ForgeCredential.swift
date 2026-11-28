@@ -1,10 +1,6 @@
 import Foundation
-#if canImport(Security)
-import Security
-#endif
 
-/// A saved non-GitHub forge account. GitHub tokens stay in the app's own
-/// `KeychainStore`; this is the same credential shape for every other host.
+/// A saved sign-in for a forge account.
 public struct ForgeCredential: Codable, Equatable, Sendable {
     public enum Source: String, Codable, Sendable {
         case deviceFlow
@@ -29,181 +25,147 @@ public struct ForgeCredential: Codable, Equatable, Sendable {
     }
 }
 
-/// Storage behind ``ForgeCredentialStore``. The static API is kept for source
-/// compatibility; callers that want to inject storage can talk to this
-/// protocol and use ``ForgeKeychainCredentialStore`` as the default.
+/// The host and case-insensitive login of a saved account.
+public struct ForgeAccountID: Hashable, Sendable {
+    public let host: ForgeHost
+    public let login: String
+
+    public init(host: ForgeHost, login: String) {
+        self.host = host
+        self.login = login.lowercased().precomposedStringWithCanonicalMapping
+    }
+
+    init(_ credential: ForgeCredential) {
+        self.init(host: credential.host, login: credential.user?.login ?? "")
+    }
+}
+
+/// Storage for saved forge accounts.
 public protocol ForgeCredentialStoring: Sendable {
+    /// Saves a credential and makes the account the default for its host.
+    func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws
+    func credential(for account: ForgeAccountID) -> ForgeCredentialStore.ReadResult
+    /// Reads the default account for this host.
+    func credential(for host: ForgeHost) -> ForgeCredentialStore.ReadResult
+    func accounts(on host: ForgeHost) -> [ForgeAccountID]
+    func allAccounts() -> [ForgeAccountID]
+    func remove(_ account: ForgeAccountID) throws
+    /// Selects a saved account as the default until another account is saved or selected.
+    func setDefault(_ account: ForgeAccountID) throws
+
+    // Original requirements remain available to single-account conformers.
     func save(_ credential: ForgeCredential) throws
     func read(_ host: ForgeHost) -> ForgeCredentialStore.ReadResult
     func delete(_ host: ForgeHost) throws
     func storedHosts() -> [ForgeHost]
 }
 
-/// Keychain storage for non-GitHub forge accounts: generic password, one
-/// service per app, account = host.id,
-/// kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly. Non-Security fallback =
-/// in-memory dictionary (Linux tests), same pattern as the app's KeychainStore.
-public struct ForgeKeychainCredentialStore: ForgeCredentialStoring {
-    /// The store Phren for iPhone has always used; `ForgeCredentialStore`
-    /// reads and writes it. Credentials saved before ForgeKit still load.
-    public static let `default` = ForgeKeychainCredentialStore()
-
-    /// Phren for iPhone's Keychain service, kept as the default so its saved
-    /// credentials need no migration.
-    public static let defaultService = "com.phren.ios.forge"
-
-    /// The Keychain service the credentials are filed under. Another app
-    /// passes its own, so two apps never read each other's accounts.
-    public let service: String
-
-    public init(service: String = ForgeKeychainCredentialStore.defaultService) {
-        self.service = service
+// Keep conformers that implement the original single-account API working.
+public extension ForgeCredentialStoring {
+    func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
+        try validateCredential(credential, for: account)
+        guard ForgeAccountID(credential) == account,
+              accounts(on: account.host).allSatisfy({ $0 == account || $0.login.isEmpty }) else {
+            throw ForgeError.validation("This store supports only one account per host.")
+        }
+        try save(credential)
     }
 
-#if canImport(Security)
-    public func save(_ credential: ForgeCredential) throws {
-        let data = try JSONEncoder().encode(credential)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: credential.host.id,
-        ]
-        // An interrupted sign-in must not erase a working credential.
-        var status = SecItemUpdate(query as CFDictionary,
-                                   [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var attributes = query
-            attributes[kSecValueData as String] = data
-            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            status = SecItemAdd(attributes as CFDictionary, nil)
+    func credential(for account: ForgeAccountID) -> ForgeCredentialStore.ReadResult {
+        let result = credential(for: account.host)
+        if case .found(let credential) = result, ForgeAccountID(credential) != account {
+            return .missing
         }
-        guard status == errSecSuccess else {
-            throw ForgeError.validation("Keychain save failed (\(status)).")
+        return result
+    }
+
+    func credential(for host: ForgeHost) -> ForgeCredentialStore.ReadResult { read(host) }
+
+    func accounts(on host: ForgeHost) -> [ForgeAccountID] {
+        guard case .found(let credential) = self.credential(for: host) else { return [] }
+        return [ForgeAccountID(credential)]
+    }
+
+    func allAccounts() -> [ForgeAccountID] { storedHosts().flatMap { accounts(on: $0) } }
+
+    func remove(_ account: ForgeAccountID) throws {
+        switch credential(for: account) {
+        case .found: try delete(account.host)
+        case .missing: return
+        default: throw ForgeError.validation("The saved account could not be read.")
         }
     }
 
-    public func read(_ host: ForgeHost) -> ForgeCredentialStore.ReadResult {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host.id,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        // Before the first unlock after a restart the Keychain refuses reads
-        // (errSecInteractionNotAllowed) although the credential is still there.
-        if status == errSecInteractionNotAllowed { return .locked }
-        if status == errSecItemNotFound { return .missing }
-        guard status == errSecSuccess else { return .unavailable(status) }
-        guard let data = result as? Data,
-              let credential = try? JSONDecoder().decode(ForgeCredential.self, from: data) else {
-            return .invalidData
-        }
-        return .found(credential)
-    }
-
-    public func delete(_ host: ForgeHost) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: host.id,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw ForgeError.validation("Keychain delete failed (\(status)).")
-        }
-    }
-
-    /// Attributes only — never `kSecReturnData` — so listing accounts cannot
-    /// read a token, and cannot be blocked by data protection.
-    public func storedHosts() -> [ForgeHost] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-            kSecReturnAttributes as String: true,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return [] }
-        let items: [[String: Any]]
-        if let array = result as? [[String: Any]] {
-            items = array
-        } else if let single = result as? [String: Any] {
-            items = [single]
-        } else {
-            return []
-        }
-        return items
-            .compactMap { $0[kSecAttrAccount as String] as? String }
-            .compactMap(Self.host(fromID:))
-            .sorted { $0.id < $1.id }
-    }
-#else
-    // Linux CI fallback: in-memory only. Never used by the iOS app.
-    private final class MemoryBox: @unchecked Sendable {
-        private let lock = NSLock()
-        /// service → host id → credential
-        private var values: [String: [String: ForgeCredential]] = [:]
-
-        func get(_ service: String, _ id: String) -> ForgeCredential? {
-            lock.lock(); defer { lock.unlock() }
-            return values[service]?[id]
-        }
-
-        func set(_ service: String, _ credential: ForgeCredential) {
-            lock.lock(); defer { lock.unlock() }
-            values[service, default: [:]][credential.host.id] = credential
-        }
-
-        func remove(_ service: String, _ id: String) {
-            lock.lock(); defer { lock.unlock() }
-            values[service]?.removeValue(forKey: id)
-        }
-
-        func ids(_ service: String) -> [String] {
-            lock.lock(); defer { lock.unlock() }
-            return Array((values[service] ?? [:]).keys)
-        }
-    }
-    private static let memory = MemoryBox()
-
-    public func save(_ credential: ForgeCredential) throws {
-        Self.memory.set(service, credential)
-    }
-
-    public func read(_ host: ForgeHost) -> ForgeCredentialStore.ReadResult {
-        Self.memory.get(service, host.id).map(ForgeCredentialStore.ReadResult.found) ?? .missing
-    }
-
-    public func delete(_ host: ForgeHost) throws {
-        Self.memory.remove(service, host.id)
-    }
-
-    public func storedHosts() -> [ForgeHost] {
-        Self.memory.ids(service).compactMap(Self.host(fromID:)).sorted { $0.id < $1.id }
-    }
-#endif
-
-    /// "gitboy:git.example.com" back into its parts. Ids written by this store
-    /// always parse; anything else is skipped rather than guessed at.
-    static func host(fromID id: String) -> ForgeHost? {
-        guard let separator = id.firstIndex(of: ":") else { return nil }
-        let kind = String(id[id.startIndex..<separator])
-        let domain = String(id[id.index(after: separator)...])
-        guard let forgeKind = ForgeKind(rawValue: kind), !domain.isEmpty else { return nil }
-        return ForgeHost(kind: forgeKind, domain: domain)
+    func setDefault(_ account: ForgeAccountID) throws {
+        guard case .found = credential(for: account) else { throw ForgeError.notFound }
     }
 }
 
-/// Keychain storage for non-GitHub forge accounts (GitHub keeps the app's
-/// `KeychainStore`). The service and account names match the ones the app
-/// wrote, so credentials saved before this extraction still load; the static
-/// methods are the API the app already calls.
-public enum ForgeCredentialStore {
-    static let service = ForgeKeychainCredentialStore.defaultService
+private func validateCredential(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
+    guard credential.host == account.host else {
+        throw ForgeError.validation("The credential and account must use the same host.")
+    }
+    if let user = credential.user, !user.login.isEmpty, ForgeAccountID(credential) != account {
+        throw ForgeError.validation("The credential and account must use the same login.")
+    }
+}
 
+/// Controls when the Keychain can release a saved credential.
+public enum ForgeKeychainAccessibility: Sendable {
+    /// Available after the first unlock following a restart.
+    case afterFirstUnlockThisDeviceOnly
+    /// Available only while the device is unlocked.
+    case whenUnlockedThisDeviceOnly
+}
+
+/// In-memory credentials for tests or sessions that do not need persistence.
+/// Each instance starts empty. Copies share the same credentials.
+public struct ForgeInMemoryCredentialStore: AccountCredentialStoring {
+    let accountStore = AccountCredentialStore(backend: MemoryCredentialItems(),
+                                              accessibility: .afterFirstUnlockThisDeviceOnly)
+
+    public init() {}
+
+    @available(*, deprecated, message: "Use save(_:for:) to select an account.")
+    public func save(_ credential: ForgeCredential) throws {
+        try save(credential, for: ForgeAccountID(credential))
+    }
+
+    @available(*, deprecated, renamed: "credential(for:)")
+    public func read(_ host: ForgeHost) -> ForgeCredentialStore.ReadResult { credential(for: host) }
+
+    @available(*, deprecated, message: "Use remove(_:) to select an account.")
+    public func delete(_ host: ForgeHost) throws { try accountStore.removeDefault(host) }
+
+    @available(*, deprecated, message: "Use allAccounts() to list saved accounts.")
+    public func storedHosts() -> [ForgeHost] { accountStore.hosts() }
+}
+
+protocol AccountCredentialStoring: ForgeCredentialStoring {
+    var accountStore: AccountCredentialStore { get }
+}
+
+extension AccountCredentialStoring {
+    public func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
+        try accountStore.save(credential, for: account)
+    }
+
+    public func credential(for account: ForgeAccountID) -> ForgeCredentialStore.ReadResult {
+        accountStore.read(account)
+    }
+
+    public func credential(for host: ForgeHost) -> ForgeCredentialStore.ReadResult {
+        accountStore.readDefault(host)
+    }
+
+    public func accounts(on host: ForgeHost) -> [ForgeAccountID] { accountStore.accounts(on: host) }
+    public func allAccounts() -> [ForgeAccountID] { accountStore.accounts(on: nil) }
+    public func remove(_ account: ForgeAccountID) throws { try accountStore.remove(account) }
+    public func setDefault(_ account: ForgeAccountID) throws { try accountStore.setDefault(account) }
+}
+
+/// Static access to the default Keychain service.
+public enum ForgeCredentialStore {
     public enum ReadResult: Equatable, Sendable {
         case found(ForgeCredential)
         case missing
@@ -214,21 +176,257 @@ public enum ForgeCredentialStore {
         case invalidData
     }
 
-    private static let storage: any ForgeCredentialStoring = ForgeKeychainCredentialStore.default
+    private static let storage = ForgeKeychainCredentialStore.default
 
-    public static func save(_ credential: ForgeCredential) throws {
-        try storage.save(credential)
+    public static func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
+        try storage.save(credential, for: account)
     }
 
-    public static func read(_ host: ForgeHost) -> ReadResult {
-        storage.read(host)
+    public static func credential(for account: ForgeAccountID) -> ReadResult { storage.credential(for: account) }
+    public static func credential(for host: ForgeHost) -> ReadResult { storage.credential(for: host) }
+    public static func accounts(on host: ForgeHost) -> [ForgeAccountID] { storage.accounts(on: host) }
+    public static func allAccounts() -> [ForgeAccountID] { storage.allAccounts() }
+    public static func remove(_ account: ForgeAccountID) throws { try storage.remove(account) }
+    public static func setDefault(_ account: ForgeAccountID) throws { try storage.setDefault(account) }
+
+    @available(*, deprecated, message: "Use save(_:for:) to select an account.")
+    public static func save(_ credential: ForgeCredential) throws { try storage.save(credential) }
+    @available(*, deprecated, renamed: "credential(for:)")
+    public static func read(_ host: ForgeHost) -> ReadResult { credential(for: host) }
+    @available(*, deprecated, message: "Use remove(_:) to select an account.")
+    public static func delete(_ host: ForgeHost) throws { try storage.delete(host) }
+    @available(*, deprecated, message: "Use allAccounts() to list saved accounts.")
+    public static func storedHosts() -> [ForgeHost] { storage.storedHosts() }
+}
+
+struct CredentialItem {
+    let key: String
+    let priority: UInt64
+
+    var account: ForgeAccountID? {
+        guard let separator = key.firstIndex(of: "|"),
+              let host = ForgeHost(credentialID: String(key[..<separator])) else { return nil }
+        return ForgeAccountID(host: host, login: String(key[key.index(after: separator)...]))
+    }
+}
+
+private extension ForgeAccountID {
+    var key: String { "\(host.id)|\(login)" }
+}
+
+private extension ForgeHost {
+    init?(credentialID: String) {
+        let parts = credentialID.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, let kind = ForgeKind(rawValue: String(parts[0])) else { return nil }
+        self.init(kind: kind, domain: String(parts[1]))
+    }
+}
+
+protocol CredentialItems: Sendable {
+    func list(legacy: Bool) throws -> [CredentialItem]
+    func read(_ key: String) -> ForgeCredentialStore.ReadResult
+    /// Returns false when the key already exists.
+    func add(_ item: CredentialItem, credential: ForgeCredential,
+             accessibility: ForgeKeychainAccessibility) throws -> Bool
+    /// A nil credential updates only the priority. Returns false when the key is missing.
+    func update(_ item: CredentialItem, credential: ForgeCredential?,
+                accessibility: ForgeKeychainAccessibility) throws -> Bool
+    func delete(_ key: String) throws
+}
+
+struct AccountCredentialStore: Sendable {
+    let backend: any CredentialItems
+    let accessibility: ForgeKeychainAccessibility
+
+    // Serialize read-modify-write and migration across store instances in this process.
+    private static let lock = NSLock()
+    private typealias ReadResult = ForgeCredentialStore.ReadResult
+
+    func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
+        try validateCredential(credential, for: account)
+        try Self.lock.withLock {
+            let item = try nextItem(for: account)
+            if try !backend.update(item, credential: credential, accessibility: accessibility),
+               try !backend.add(item, credential: credential, accessibility: accessibility),
+               try !backend.update(item, credential: credential, accessibility: accessibility) {
+                throw ForgeError.validation("The saved account changed during the save.")
+            }
+            let legacy = backend.read(account.host.id)
+            if case .found(let old) = legacy {
+                let oldAccount = ForgeAccountID(old)
+                if oldAccount.host == account.host, oldAccount.login.isEmpty || oldAccount == account {
+                    try backend.delete(account.host.id)
+                }
+            }
+            if !account.login.isEmpty {
+                try backend.delete(ForgeAccountID(host: account.host, login: "").key)
+            }
+        }
     }
 
-    public static func delete(_ host: ForgeHost) throws {
-        try storage.delete(host)
+    func read(_ account: ForgeAccountID) -> ForgeCredentialStore.ReadResult {
+        Self.lock.withLock {
+            let legacy = migrate(account.host)
+            let result = backend.read(account.key)
+            guard result == .missing else { return result }
+            if case .found(let credential) = legacy, ForgeAccountID(credential) != account {
+                return .missing
+            }
+            return legacy
+        }
     }
 
-    public static func storedHosts() -> [ForgeHost] {
-        storage.storedHosts()
+    func readDefault(_ host: ForgeHost) -> ForgeCredentialStore.ReadResult {
+        Self.lock.withLock {
+            let legacy = migrate(host)
+            do {
+                if let item = try defaultItem(on: host) {
+                    return backend.read(item.key)
+                }
+            } catch {
+                if case .found = legacy { return legacy }
+                if legacy != .missing { return legacy }
+                return (error as? CredentialKeychainFailure)?.readResult ?? .invalidData
+            }
+            return legacy
+        }
     }
+
+    func accounts(on host: ForgeHost?) -> [ForgeAccountID] {
+        Self.lock.withLock {
+            let legacyHosts = host.map { [$0] } ?? listedLegacyHosts()
+            var accounts = Set(legacyHosts.compactMap { host -> ForgeAccountID? in
+                switch migrate(host) {
+                case .found(let credential): return ForgeAccountID(credential)
+                case .missing: return nil
+                default:
+                    // A locked legacy item has no exposed login in its attributes.
+                    return listedLegacyHosts().contains(host) ? ForgeAccountID(host: host, login: "") : nil
+                }
+            })
+            let saved = (try? backend.list(legacy: false)) ?? []
+            accounts.formUnion(saved.compactMap(\.account).filter { host == nil || $0.host == host })
+            return accounts.sorted { $0.key < $1.key }
+        }
+    }
+
+    func hosts() -> [ForgeHost] {
+        Self.lock.withLock {
+            let saved = (try? backend.list(legacy: false)) ?? []
+            return Set(listedLegacyHosts() + saved.compactMap { $0.account?.host }).sorted { $0.id < $1.id }
+        }
+    }
+
+    func remove(_ account: ForgeAccountID) throws {
+        try Self.lock.withLock { try removeAccount(account) }
+    }
+
+    func removeDefault(_ host: ForgeHost) throws {
+        try Self.lock.withLock {
+            let legacy = migrate(host)
+            if let account = try defaultItem(on: host)?.account {
+                try removeAccount(account)
+            } else if legacy != .missing {
+                try backend.delete(host.id)
+            }
+        }
+    }
+
+    func setDefault(_ account: ForgeAccountID) throws {
+        try Self.lock.withLock {
+            _ = migrate(account.host)
+            let item = try nextItem(for: account)
+            guard try backend.update(item, credential: nil, accessibility: accessibility) else {
+                throw ForgeError.notFound
+            }
+        }
+    }
+
+    private func removeAccount(_ account: ForgeAccountID) throws {
+        // Clear a matching legacy copy first so it cannot reappear after removal.
+        switch backend.read(account.host.id) {
+        case .found(let legacy):
+            if ForgeAccountID(legacy) == account { try backend.delete(account.host.id) }
+        case .missing: break
+        default: throw ForgeError.validation("The older credential could not be read.")
+        }
+        try backend.delete(account.key)
+    }
+
+    private func nextItem(for account: ForgeAccountID) throws -> CredentialItem {
+        let priority = try backend.list(legacy: false)
+            .filter { $0.account?.host == account.host }
+            .map(\.priority).max() ?? 0
+        guard priority < UInt64.max else {
+            throw ForgeError.validation("The saved account priority is out of range.")
+        }
+        return CredentialItem(key: account.key, priority: priority + 1)
+    }
+
+    private func defaultItem(on host: ForgeHost) throws -> CredentialItem? {
+        try backend.list(legacy: false)
+            .filter { $0.account?.host == host }
+            .max { ($0.priority, $0.key) < ($1.priority, $1.key) }
+    }
+
+    private func listedLegacyHosts() -> [ForgeHost] {
+        ((try? backend.list(legacy: true)) ?? []).compactMap { ForgeHost(credentialID: $0.key) }
+    }
+
+    /// Returns the old result when it is still needed as a read fallback.
+    private func migrate(_ host: ForgeHost) -> ReadResult {
+        let legacy = backend.read(host.id)
+        guard case .found(let credential) = legacy else { return legacy }
+        guard credential.host == host else { return .invalidData }
+
+        let key = ForgeAccountID(credential).key
+        do {
+            if try !backend.add(CredentialItem(key: key, priority: 0), credential: credential,
+                                accessibility: accessibility) {
+                // A previous migration or a new save may have won. Verify that
+                // its credential is readable before discarding the old one.
+                guard case .found(let saved) = backend.read(key), saved.host == host else { return legacy }
+            }
+            try backend.delete(host.id)
+            return .missing
+        } catch {
+            return legacy
+        }
+    }
+}
+
+struct CredentialKeychainFailure: LocalizedError {
+    let status: Int32
+    let readResult: ForgeCredentialStore.ReadResult
+
+    var errorDescription: String? { "Keychain listing failed (\(status))." }
+}
+
+final class MemoryCredentialItems: CredentialItems, @unchecked Sendable {
+    // AccountCredentialStore serializes access to the backend.
+    private var items: [String: (CredentialItem, ForgeCredential)] = [:]
+
+    func list(legacy: Bool) throws -> [CredentialItem] {
+        legacy ? [] : items.values.map { $0.0 }
+    }
+
+    func read(_ key: String) -> ForgeCredentialStore.ReadResult {
+        items[key].map { .found($0.1) } ?? .missing
+    }
+
+    func add(_ item: CredentialItem, credential: ForgeCredential,
+             accessibility: ForgeKeychainAccessibility) throws -> Bool {
+        guard items[item.key] == nil else { return false }
+        items[item.key] = (item, credential)
+        return true
+    }
+
+    func update(_ item: CredentialItem, credential: ForgeCredential?,
+                accessibility: ForgeKeychainAccessibility) throws -> Bool {
+        guard let previous = items[item.key] else { return false }
+        items[item.key] = (item, credential ?? previous.1)
+        return true
+    }
+
+    func delete(_ key: String) throws { items.removeValue(forKey: key) }
 }

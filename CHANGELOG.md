@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Save multiple credentials on one host, select a default account, and remove
+  accounts individually.
+- Configure Keychain protection with `ForgeKeychainAccessibility`. Saving an
+  account applies the selected accessibility to its item.
+
+### Upgrading
+
+- Keep the same Keychain service. Host-only credentials move to account keys
+  on first access and remain readable if the move fails. A credential without
+  a login uses the empty login until the next successful save with a login on
+  that host.
+- Existing host-based reads and deletes use the default account. Use
+  `ForgeAccountID` to select an account directly.
+
 ## 0.3.4
 
 ### Added
