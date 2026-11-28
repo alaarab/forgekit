@@ -185,7 +185,7 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     public static let github: ForgeCapabilities = [
         .issues, .pipelines, .rerunWholeRun, .retryFailed, .runners,
         .pullRequests, .pullComments, .pullDiffs,
-        .startRuns, .autoMerge, .updateBranch, .markReady,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .notifications,
     ]
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,

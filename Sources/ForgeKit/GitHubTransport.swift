@@ -83,3 +83,11 @@ public protocol GitHubPullAutomationTransport: GitHubTransport {
                           expectedHeadSHA: String?) async throws
     func markPullReady(pullNodeID: String) async throws
 }
+
+/// Inbox and repository subscriptions for transports that support notifications.
+public protocol GitHubNotificationTransport: GitHubTransport {
+    func notifications(unreadOnly: Bool, cursor: String?) async throws -> ForgePage<ForgeNotification>
+    func markRead(_ id: String) async throws
+    func markAllRead() async throws
+    func setWatching(_ watching: Bool, owner: String, repo: String) async throws
+}
