@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Read a gitboy branch's head, divergence, pull request, pipeline and protection.
+- Runner lists include load and hold details when gitboy reports them.
+- Rebase a gitboy branch with a check that its head is still at the expected SHA.
+- Test working-tree changes in gitboy CI without pushing a branch.
+- Batch up to 20 gitboy API reads and get a status and JSON body for each.
+
 ## 0.3.4
 
 ### Added

@@ -420,17 +420,17 @@ extension Forge {
         let _: Void = try refuse("update a pull request's branch")
     }
 
-    public func branchStatus(in repo: ForgeRepo, branch: String? = nil) async throws -> ForgeBranchStatus {
+    public func branchStatus(in repo: ForgeRepo, branch: String?) async throws -> ForgeBranchStatus {
         try refuse("show repository branch status")
     }
 
-    public func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String? = nil,
+    public func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String?,
                              expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult {
         try refuse("rebase a branch")
     }
 
     public func testSnapshot(in repo: ForgeRepo, baseSHA: String, changes: [ForgeSnapshotChange],
-                             message: String? = nil, workspace: String? = nil) async throws -> ForgeRun? {
+                             message: String?, workspace: String?) async throws -> ForgeRun? {
         try refuse("test a working-tree snapshot")
     }
 
