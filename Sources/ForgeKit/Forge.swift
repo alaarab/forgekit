@@ -212,19 +212,22 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Read several JSON endpoints in one request.
     public static let canBatchReads = ForgeCapabilities(rawValue: 1 << 21)
 
+    /// Edit issues, manage labels and assignees, and react to issues.
+    public static let issueTriage   = ForgeCapabilities(rawValue: 1 << 22)
+
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
         .issues, .pipelines, .rerunWholeRun, .retryFailed, .runners,
         .pullRequests, .pullComments, .pullDiffs,
-        .startRuns, .autoMerge, .updateBranch, .markReady,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage,
     ]
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
         .pullRequests, .cancelJob, .playJob, .accountRunners,
         .pullComments, .pullDiffs, .agentSessions,
         .hasBranchStatus, .canRebaseBranch, .canTestSnapshots, .canBatchReads,
-        .startRuns, .autoMerge, .updateBranch, .markReady,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage,
     ]
 }
 
@@ -333,6 +336,19 @@ public protocol Forge: Sendable {
     // so a conformer written against 0.1.0 keeps compiling. Check
     // `capabilities` before offering the control.
 
+    /// Edit the title or body. A nil value leaves that field unchanged.
+    func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue
+    /// Replace an issue's labels by name. Pass an empty array to clear them.
+    func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel]
+    /// Replace an issue's assignees by login. Pass an empty array to clear them.
+    func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue
+    /// List all labels defined in the repository.
+    func labels(in repo: ForgeRepo) async throws -> [ForgeLabel]
+    /// Add the signed-in user's reaction to an issue.
+    func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws
+    /// Remove the signed-in user's reaction from an issue.
+    func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws
+
     /// The conversation on a pull request, oldest first (the first page, up
     /// to 100). Review verdicts are in `pullRequest(in:number:)`, not here.
     func comments(on pull: ForgePullRequest) async throws -> [ForgeComment]
@@ -388,6 +404,30 @@ public protocol Forge: Sendable {
 extension Forge {
     private func refuse<T>(_ what: String) throws -> T {
         throw ForgeError.server(status: 0, message: "This host can't \(what).")
+    }
+
+    public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {
+        try refuse("edit an issue")
+    }
+
+    public func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel] {
+        try refuse("replace an issue's labels")
+    }
+
+    public func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue {
+        try refuse("replace an issue's assignees")
+    }
+
+    public func labels(in repo: ForgeRepo) async throws -> [ForgeLabel] {
+        try refuse("list repository labels")
+    }
+
+    public func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws {
+        let _: Void = try refuse("add an issue reaction")
+    }
+
+    public func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws {
+        let _: Void = try refuse("remove an issue reaction")
     }
 
     public func comments(on pull: ForgePullRequest) async throws -> [ForgeComment] {

@@ -9,9 +9,11 @@ two hosts, so one set of screens works against either:
 - **gitboy**, through `GitboyClient`, including device-flow sign-in, IPv6
   addresses, and opt-in HTTP for local hosts.
 
-What it covers on both hosts: the signed-in user, repositories, issues, pull
-requests (detail, reviews, checks, merge, merge when green, update branch,
-conversation, diff), CI runs, jobs and logs, starting a run, and runners.
+Both hosts support the signed-in user, repositories, and issues, including
+editing the title and body, replacing labels and assignees, listing repository
+labels, and adding or removing reactions. Both also support pull requests
+(detail, reviews, checks, merge, merge when green, update branch, conversation,
+diff), CI runs, jobs and logs, starting a run, and runners.
 gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
 an issue to an agent on one of your computers). On gitboy 0.2.0, ForgeKit
 also reads branch status and runner load and hold details, rebases branches,
@@ -27,6 +29,7 @@ The public `ForgeCapabilities.rawValue` uses these bit positions:
 | `.canRebaseBranch` | 19 |
 | `.canTestSnapshots` | 20 |
 | `.canBatchReads` | 21 |
+| `.issueTriage` | 22 |
 
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
@@ -120,6 +123,18 @@ the store is retained.
 For GitHub requests ForgeKit does not make (file contents, refs), extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
 redirect and throttling rules exist once.
+
+## Issue triage
+
+Use `.issueTriage` to show issue editing controls. On GitHub, a custom
+transport can provide these operations by conforming to
+`GitHubIssueTriageTransport`. Both hosts accept pull request numbers in
+`issue(in:number:)`, so the returned issue can also be edited, assigned,
+labeled or reacted to.
+
+Gitboy tokens need `read:issue` to list repository labels and `write:issue`
+for changes. Replacing labels by name uses both scopes. Editing a pull
+request's title or body also requires `write:repo`.
 
 ## Pin an exact version
 

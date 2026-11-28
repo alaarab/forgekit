@@ -8,10 +8,20 @@ public enum ForgeIssueState: String, Codable, Sendable { case open, closed }
 public struct ForgeLabel: Codable, Hashable, Sendable {
     public let name: String
     public let colorHex: String?     // "d73a4a", no leading #
-    public init(name: String, colorHex: String?) {
+    public let description: String?
+
+    public init(name: String, colorHex: String?, description: String? = nil) {
         self.name = name
         self.colorHex = colorHex
+        self.description = description
     }
+}
+
+/// The reactions both hosts support on an issue or pull request.
+public enum ForgeReaction: String, Codable, CaseIterable, Sendable {
+    case thumbsUp = "+1"
+    case thumbsDown = "-1"
+    case laugh, confused, heart, hooray, rocket, eyes
 }
 
 /// One issue, normalized so one list renders either host.

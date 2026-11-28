@@ -17,6 +17,9 @@
 - Rebase a gitboy branch with a check that its head is still at the expected SHA.
 - Test working-tree changes in gitboy CI without pushing a branch.
 - Batch up to 20 gitboy API reads and get a status and JSON body for each.
+- Edit issue titles and bodies, replace labels and assignees, list repository
+  labels, and add or remove issue reactions on GitHub and gitboy.
+- Repository and issue labels include a description when the host provides one.
 
 ### Upgrading
 
