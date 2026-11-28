@@ -132,3 +132,14 @@ public struct ForgeCommitDetail: Codable, Hashable, Sendable {
         self.diff = diff
     }
 }
+
+/// Decode inline file bytes only when their encoded length matches the bounded size.
+func forgeDecodeBase64(_ content: String, size: Int) throws -> Data {
+    let encoded = content.utf8.filter { $0 != 10 && $0 != 13 }
+    let padding = encoded.suffix(2).filter { $0 == 61 }.count
+    guard encoded.count % 4 == 0, encoded.count / 4 * 3 - padding == size,
+          let data = Data(base64Encoded: Data(encoded)), data.count == size else {
+        throw ForgeError.invalidResponse
+    }
+    return data
+}

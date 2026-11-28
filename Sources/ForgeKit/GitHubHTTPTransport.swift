@@ -98,6 +98,27 @@ public actor GitHubHTTPTransport: GitHubTransport {
                         accept: String = "application/vnd.github+json",
                         etagKey: String? = nil,
                         body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+        let req = try makeRequest(path, method: method, accept: accept, etagKey: etagKey, body: body)
+        let (data, response) = try await session.data(for: req, delegate: GitHubRedirectPolicy.shared)
+        guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
+
+        try Self.checkRateLimit(http, data: data)
+        if let etagKey, let etag = http.value(forHTTPHeaderField: "Etag") {
+            etags[etagKey] = etag
+        }
+        return (data, http)
+    }
+
+    func boundedRequest(_ path: String, accept: String, limit: Int) async throws -> ForgeBoundedResponse {
+        let request = try makeRequest(path, method: "GET", accept: accept, etagKey: nil, body: nil)
+        let response = try await session.forgeBoundedResponse(for: request, limit: limit,
+                                                              redirects: GitHubRedirectPolicy.shared)
+        try Self.checkRateLimit(response.http, data: response.data)
+        return response
+    }
+
+    private func makeRequest(_ path: String, method: String, accept: String,
+                             etagKey: String?, body: Data?) throws -> URLRequest {
         try preflight?()
         guard let token else { throw GitHubError.notAuthenticated }
         // Not appendingPathComponent — several paths carry query strings
@@ -119,17 +140,14 @@ public actor GitHubHTTPTransport: GitHubTransport {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
-        let (data, response) = try await session.data(for: req, delegate: GitHubRedirectPolicy.shared)
-        guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
+        return req
+    }
 
+    private static func checkRateLimit(_ http: HTTPURLResponse, data: Data) throws {
         if http.statusCode == 403 || http.statusCode == 429,
            let throttled = Self.rateLimitError(http, data: data) {
             throw throttled
         }
-        if let etagKey, let etag = http.value(forHTTPHeaderField: "Etag") {
-            etags[etagKey] = etag
-        }
-        return (data, http)
     }
 
     /// GitHub throttles in three shapes, and only one of them zeroes the

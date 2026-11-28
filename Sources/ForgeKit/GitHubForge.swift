@@ -29,6 +29,9 @@ public struct GitHubForge: Forge {
         if !(client is any GitHubPullAutomationTransport) {
             capabilities.subtract([.autoMerge, .updateBranch, .markReady])
         }
+        if !(client is any GitHubCodeTransport) {
+            capabilities.remove(.codeBrowsing)
+        }
         self.capabilities = capabilities
     }
 

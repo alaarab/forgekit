@@ -47,3 +47,100 @@ extension URLSession {
     }
 }
 #endif
+
+/// The part of a response read before reaching its byte limit.
+struct ForgeBoundedResponse: Sendable {
+    let data: Data
+    let http: HTTPURLResponse
+    let isTruncated: Bool
+
+    var size: Int? {
+        isTruncated ? Self.contentLength(http) : data.count
+    }
+
+    static func contentLength(_ http: HTTPURLResponse) -> Int? {
+        let encoding = http.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
+        guard encoding == nil || encoding == "identity",
+              let value = http.value(forHTTPHeaderField: "Content-Length"),
+              let size = Int(value), size >= 0 else { return nil }
+        return size
+    }
+}
+
+extension URLSession {
+    /// Retains at most the requested prefix and cancels as soon as it can tell
+    /// there is more. A data delegate streams on Linux as well as on Apple platforms.
+    func forgeBoundedResponse(for request: URLRequest, limit: Int,
+                              redirects: any URLSessionTaskDelegate) async throws -> ForgeBoundedResponse {
+        let (stream, continuation) = AsyncThrowingStream<ForgeBoundedResponse, Error>.makeStream()
+        let reader = ForgeBoundedReader(limit: limit, redirects: redirects, continuation: continuation)
+        let session = URLSession(configuration: configuration, delegate: reader, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let task = session.dataTask(with: request)
+        continuation.onTermination = { _ in task.cancel() }
+        task.resume()
+
+        var results = stream.makeAsyncIterator()
+        if let result = try await results.next() { return result }
+        try Task.checkCancellation()
+        throw ForgeError.invalidResponse
+    }
+}
+
+/// URLSession calls this delegate on its serial delegate queue.
+private final class ForgeBoundedReader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    private let redirects: any URLSessionTaskDelegate
+    private let continuation: AsyncThrowingStream<ForgeBoundedResponse, Error>.Continuation
+    private var data = Data()
+    private var finished = false
+
+    init(limit: Int, redirects: any URLSessionTaskDelegate,
+         continuation: AsyncThrowingStream<ForgeBoundedResponse, Error>.Continuation) {
+        self.limit = limit
+        self.redirects = redirects
+        self.continuation = continuation
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        #if canImport(FoundationNetworking)
+        redirects.urlSession(session, task: task, willPerformHTTPRedirection: response,
+                             newRequest: request, completionHandler: completionHandler)
+        #else
+        if redirects.urlSession?(session, task: task, willPerformHTTPRedirection: response,
+                                 newRequest: request, completionHandler: completionHandler) == nil {
+            completionHandler(nil)
+        }
+        #endif
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        guard !finished, let http = dataTask.response as? HTTPURLResponse else { return }
+        let bodyLimit = (200..<300).contains(http.statusCode) ? limit : 8 * 1024
+        let remaining = bodyLimit - data.count
+        data.append(contentsOf: chunk.prefix(remaining))
+        if chunk.count > remaining || (data.count == bodyLimit
+            && (ForgeBoundedResponse.contentLength(http) ?? 0) > bodyLimit) {
+            finish(http, truncated: true)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !finished else { return }
+        if let error {
+            continuation.finish(throwing: error)
+        } else if let http = task.response as? HTTPURLResponse {
+            finish(http, truncated: false)
+        } else {
+            continuation.finish(throwing: ForgeError.invalidResponse)
+        }
+    }
+
+    private func finish(_ http: HTTPURLResponse, truncated: Bool) {
+        finished = true
+        continuation.yield(ForgeBoundedResponse(data: data, http: http, isTruncated: truncated))
+        continuation.finish()
+    }
+}
