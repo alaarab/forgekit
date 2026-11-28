@@ -36,6 +36,7 @@ final class ForgeNotificationsTests: XCTestCase {
         StubURLProtocol.stub("/api/v1/notifications?unread=true", status: 200, body: #"{"items":[],"next_cursor":null}"#)
 
         let forge = makeGitboy()
+        XCTAssertTrue(forge.capabilities.contains(.notifications))
         let page = try await forge.notifications(unreadOnly: false, cursor: nil)
         XCTAssertEqual(page.next, gitboyCursor)
         XCTAssertEqual(page.items.map(\.kind), [.run, .other, .pull])
@@ -91,6 +92,7 @@ final class ForgeNotificationsTests: XCTestCase {
         StubURLProtocol.stub("all=false", status: 200, body: "[]")
 
         let forge = makeGitHub()
+        XCTAssertTrue(forge.capabilities.contains(.notifications))
         let page = try await forge.notifications(unreadOnly: false, cursor: nil)
         XCTAssertEqual(page.next, "3")
         XCTAssertEqual(page.items.map(\.id), ["52", "51", "56", "50"])
