@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Edit issue titles and bodies, replace labels and assignees, list repository
+  labels, and add or remove issue reactions on GitHub and gitboy.
+- Repository and issue labels include a description when the host provides one.
+
 ## 0.3.4
 
 ### Added
