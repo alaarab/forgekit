@@ -22,7 +22,8 @@ It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 
 ForgeKit depends on Foundation only. On Apple platforms it uses Security for
 the gitboy credential Keychain; elsewhere it falls back to an in-memory store
-for tests.
+for tests. The separate ForgeUI product adds reusable SwiftUI views for diffs,
+Markdown, source code, and job logs.
 
 ## Who uses it
 
@@ -57,6 +58,60 @@ For GitHub requests ForgeKit does not make (file contents, refs), extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
 redirect and throttling rules exist once.
 
+## ForgeUI
+
+Add `.product(name: "ForgeUI", package: "forgekit")` to your app target.
+ForgeUI views support iOS 16 and macOS 13. The diff parser, ANSI parser,
+syntax highlighter, log line index, and theme values also work on Linux.
+
+```swift
+import ForgeKit
+import ForgeUI
+import SwiftUI
+
+struct ReviewOutput: View {
+    let diff: ForgePullDiff
+    let log: String
+
+    var body: some View {
+        TabView {
+            ForgeDiffView(diff: diff)
+                .tabItem { Label("Changes", systemImage: "doc.text") }
+            ForgeLogView(text: log)
+                .tabItem { Label("Log", systemImage: "terminal") }
+        }
+        .forgeUITheme(theme)
+    }
+
+    private var theme: ForgeUITheme {
+        var theme = ForgeUITheme.default
+        theme.codeFont = ForgeUIFont(size: 14)
+        theme.additionBackground = ForgeUIColor(0xe1f5eb, dark: 0x153629)
+        theme.tokenColors[.keyword] = ForgeUIColor(0x2456a6, dark: 0x92baff)
+        theme.ansiPalette[6] = ForgeUIColor(0x2456a6, dark: 0x92baff)
+        return theme
+    }
+}
+```
+
+Use `ForgeMarkdownView(markdown:)` for descriptions and comments, and
+`ForgeCodeView(text:language:)` for source files. Markdown links use the
+surrounding SwiftUI `openURL` action.
+
+Use `ForgeLiveLogView(forge:job:)` to consume `Forge.liveLog(of:)`.
+The view follows incoming output while you're at the bottom and offers a
+jump back when you scroll up. Both log views show ANSI styles and support
+collapsible groups.
+
+The two macOS apps in `Examples/ForgeUIDemo` show the same diff and log with
+different code fonts, diff colors, and terminal palettes. Run either from
+the repository root.
+
+```sh
+swift run --package-path Examples/ForgeUIDemo ReviewDemo
+swift run --package-path Examples/ForgeUIDemo BuildDemo
+```
+
 ## Pin an exact version
 
 Add the package with an exact version, not a range:
@@ -87,7 +142,10 @@ point an app at a branch or a local checkout.
 ```
 Package.swift
 Sources/ForgeKit/       forge models, GitHub transport, gitboy client
+Sources/ForgeUI/        rendering core and SwiftUI views
 Tests/ForgeKitTests/    forge tests
+Tests/ForgeUITests/     rendering core tests
+Examples/ForgeUIDemo/   two themed macOS apps
 .github/workflows/      CI: macOS and Linux
 kotlin/                 placeholder for the Phase 3 Kotlin module
 ```

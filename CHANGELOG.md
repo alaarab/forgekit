@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ForgeUI` adds themeable SwiftUI views for unified diffs, Markdown,
+  highlighted source, and job logs. Logs show ANSI colors, collapse groups,
+  and can follow a live job. The parsers also work on Linux.
+
 ## 0.3.4
 
 ### Added
