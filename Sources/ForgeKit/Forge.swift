@@ -7,81 +7,106 @@ public enum ForgeKind: String, Codable, Sendable, CaseIterable {
     case gitboy
 }
 
-/// A forge origin: the kind plus the bare host[:port] every request and link
-/// is built from. Stored and compared by `id` ("gitboy:git.example.com").
+/// A forge origin and the provider that serves it.
 public struct ForgeHost: Codable, Hashable, Sendable, Identifiable {
     public let kind: ForgeKind
-    /// Lowercased host name with optional :port, no scheme or path. "github.com", "git.example.com".
+    /// A lowercase host with optional port. IPv6 literals include brackets.
     public let domain: String
+    /// Whether this gitboy host uses plain HTTP.
+    public let allowsInsecureLocalHTTP: Bool
 
     public init(kind: ForgeKind, domain: String) {
+        self.init(kind: kind, domain: domain, allowsInsecureLocalHTTP: false)
+    }
+
+    private init(kind: ForgeKind, domain: String, allowsInsecureLocalHTTP: Bool) {
         self.kind = kind
         self.domain = domain
+        self.allowsInsecureLocalHTTP = allowsInsecureLocalHTTP
     }
 
-    public var id: String { "\(kind.rawValue):\(domain)" }
+    public var id: String {
+        allowsInsecureLocalHTTP ? "\(kind.rawValue):http://\(domain)" : "\(kind.rawValue):\(domain)"
+    }
 
-    /// https://<domain>/
+    var scheme: String { allowsInsecureLocalHTTP ? "http" : "https" }
+
+    /// The web origin with a trailing slash.
     public var webBase: URL {
-        URL(string: "https://\(domain)/") ?? Self.placeholderBase
+        URL(string: "\(scheme)://\(domain)/") ?? Self.placeholderBase
     }
 
-    /// github: https://api.github.com/   gitboy: https://<domain>/api/v1/   (trailing slash)
+    /// The API base with a trailing slash.
     public var apiBase: URL {
         switch kind {
         case .github:
             return URL(string: "https://api.github.com/")!
         case .gitboy:
-            return URL(string: "https://\(domain)/api/v1/") ?? Self.placeholderBase
+            return URL(string: "\(scheme)://\(domain)/api/v1/") ?? Self.placeholderBase
         }
     }
 
     public static let github = ForgeHost(kind: .github, domain: "github.com")
 
-    /// Only reachable through an unvalidated `init`; keeps `webBase`/`apiBase`
-    /// non-optional without force-unwrapping user input.
     private static let placeholderBase = URL(string: "https://localhost/")!
 
-    /// Normalizes user input: trims, lowercases, strips "https://", one trailing "/" and nothing else.
-    /// Throws ForgeError.invalidHost for: empty, whitespace inside, any path/query/fragment,
-    /// userinfo ("a@b"), "http://" scheme, or a domain that isn't a valid host[:port].
+    /// Builds a gitboy HTTPS host from an address, with an optional port.
     public static func gitboy(domain: String) throws -> ForgeHost {
+        try gitboy(domain: domain, allowInsecureLocalHTTP: false)
+    }
+
+    /// The HTTP opt-in applies to bare addresses and pasted HTTP URLs.
+    /// Pasted HTTPS URLs always use HTTPS. IPv6 literals require brackets.
+    public static func gitboy(domain: String, allowInsecureLocalHTTP: Bool) throws -> ForgeHost {
         var value = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var useHTTP = allowInsecureLocalHTTP
         if value.hasPrefix("https://") {
             value.removeFirst("https://".count)
+            useHTTP = false
+        } else if value.hasPrefix("http://") {
+            guard allowInsecureLocalHTTP else { throw ForgeError.invalidHost }
+            value.removeFirst("http://".count)
         }
         if value.hasSuffix("/") {
             value.removeLast()
         }
-        guard isValidHost(value) else { throw ForgeError.invalidHost }
-        return ForgeHost(kind: .gitboy, domain: value)
+        guard let address = ForgeHostAddress(value) else { throw ForgeError.invalidHost }
+        guard !useHTTP || address.isLocal else {
+            throw ForgeError.validation("Plain HTTP is only available for local gitboy addresses.")
+        }
+        return ForgeHost(kind: .gitboy, domain: address.domain, allowsInsecureLocalHTTP: useHTTP)
     }
 
-    /// A bare `name` or `name:port`. No scheme, credentials, path, query or
-    /// fragment can survive this: those characters are not in the allowed set.
-    ///
-    /// Public because `AgentSendLink` lives in the app and validates the host
-    /// it parsed out of an `agent-send://` link with the same rule.
+    /// Validates a bare host and optional port. IPv6 literals require brackets.
     public static func isValidHost(_ value: String) -> Bool {
-        guard !value.isEmpty, value.count <= 260,
-              value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              value.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
-        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count <= 2 else { return false }
-        let name = String(parts[0])
-        if parts.count == 2 {
-            let port = String(parts[1])
-            guard port.allSatisfy(\.isNumber), let number = Int(port), (1...65535).contains(number) else {
-                return false
+        ForgeHostAddress(value) != nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, domain, allowsInsecureLocalHTTP
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(ForgeKind.self, forKey: .kind)
+        let domain = try container.decode(String.self, forKey: .domain)
+        if try container.decodeIfPresent(Bool.self, forKey: .allowsInsecureLocalHTTP) == true {
+            guard kind == .gitboy, let address = ForgeHostAddress(domain.lowercased()), address.isLocal else {
+                throw DecodingError.dataCorruptedError(forKey: .allowsInsecureLocalHTTP, in: container,
+                                                       debugDescription: "Plain HTTP requires a local gitboy address.")
             }
+            self.init(kind: kind, domain: address.domain, allowsInsecureLocalHTTP: true)
+        } else {
+            self.init(kind: kind, domain: domain)
         }
-        // Underscores are tolerated for internal dev hosts; nothing else.
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-_")
-        guard name.rangeOfCharacter(from: allowed.inverted) == nil else { return false }
-        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
-        guard !labels.isEmpty else { return false }
-        return labels.allSatisfy { label in
-            !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(domain, forKey: .domain)
+        if allowsInsecureLocalHTTP {
+            try container.encode(true, forKey: .allowsInsecureLocalHTTP)
         }
     }
 }
@@ -177,8 +202,18 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Mark a draft pull request ready for review.
     public static let markReady     = ForgeCapabilities(rawValue: 1 << 17)
 
+    /// Read branch divergence, pull request, pipeline and protection together.
+    public static let hasBranchStatus = ForgeCapabilities(rawValue: 1 << 18)
+    /// Rebase a branch on the server.
+    public static let canRebaseBranch = ForgeCapabilities(rawValue: 1 << 19)
+
+    /// Test working-tree changes in CI without pushing a branch.
+    public static let canTestSnapshots = ForgeCapabilities(rawValue: 1 << 20)
+    /// Read several JSON endpoints in one request.
+    public static let canBatchReads = ForgeCapabilities(rawValue: 1 << 21)
+
     /// Edit issues, manage labels and assignees, and react to issues.
-    public static let issueTriage   = ForgeCapabilities(rawValue: 1 << 18)
+    public static let issueTriage   = ForgeCapabilities(rawValue: 1 << 22)
 
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
@@ -191,6 +226,7 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
         .pullRequests, .cancelJob, .playJob, .accountRunners,
         .pullComments, .pullDiffs, .agentSessions,
+        .hasBranchStatus, .canRebaseBranch, .canTestSnapshots, .canBatchReads,
         .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage,
     ]
 }
@@ -213,7 +249,7 @@ public enum ForgeError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidHost:
-            return "That isn't a valid gitboy address. Use a host name like git.example.com."
+            return "That isn't a valid gitboy address. Use a host name like git.example.com or put an IPv6 address in brackets, like [fd00::1]."
         case .notSignedIn:
             return "You're not signed in to this host."
         case .unauthorized(let message):
@@ -351,6 +387,18 @@ public protocol Forge: Sendable {
     func updateBranch(of pull: ForgePullRequest, expectedHeadSHA: String) async throws
     /// Mark a draft ready for review.
     func markReady(_ pull: ForgePullRequest) async throws
+
+    /// Where a branch stands. Pass nil for the repository's default branch.
+    func branchStatus(in repo: ForgeRepo, branch: String?) async throws -> ForgeBranchStatus
+    /// Rebase onto another branch, or the default branch when `onto` is nil.
+    /// The branch must still be at `expectedHeadSHA`.
+    func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String?,
+                      expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult
+    /// Test working-tree changes. Nil means the snapshot did not produce a pipeline.
+    func testSnapshot(in repo: ForgeRepo, baseSHA: String, changes: [ForgeSnapshotChange],
+                      message: String?, workspace: String?) async throws -> ForgeRun?
+    /// Read several API paths and return one response per path, in the same order.
+    func batch(_ paths: [String]) async throws -> [ForgeBatchResponse]
 }
 
 extension Forge {
@@ -435,6 +483,24 @@ extension Forge {
 
     public func updateBranch(of pull: ForgePullRequest, expectedHeadSHA: String) async throws {
         let _: Void = try refuse("update a pull request's branch")
+    }
+
+    public func branchStatus(in repo: ForgeRepo, branch: String?) async throws -> ForgeBranchStatus {
+        try refuse("show repository branch status")
+    }
+
+    public func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String?,
+                             expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult {
+        try refuse("rebase a branch")
+    }
+
+    public func testSnapshot(in repo: ForgeRepo, baseSHA: String, changes: [ForgeSnapshotChange],
+                             message: String?, workspace: String?) async throws -> ForgeRun? {
+        try refuse("test a working-tree snapshot")
+    }
+
+    public func batch(_ paths: [String]) async throws -> [ForgeBatchResponse] {
+        try refuse("batch API reads")
     }
 
     public func markReady(_ pull: ForgePullRequest) async throws {

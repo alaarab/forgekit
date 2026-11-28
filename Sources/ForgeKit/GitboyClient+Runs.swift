@@ -9,7 +9,7 @@ import FoundationNetworking
 /// fallback for an older server that leaves `html_url` out of its answer.
 enum GitboyRunURLs {
     static func pipeline(host: ForgeHost, owner: String, name: String, iid: Int) -> URL {
-        URL(string: "https://\(host.domain)/\(segment(owner))/\(segment(name))/pipelines/\(iid)")
+        URL(string: "\(host.scheme)://\(host.domain)/\(segment(owner))/\(segment(name))/pipelines/\(iid)")
             ?? host.webBase
     }
 

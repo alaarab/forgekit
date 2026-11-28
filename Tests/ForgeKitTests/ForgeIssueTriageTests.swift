@@ -21,6 +21,7 @@ final class ForgeIssueTriageTests: XCTestCase {
         let forge: any Forge = GitboyClient(host: .testGitboy, token: "test-token",
                                             session: StubURLProtocol.session())
         XCTAssertTrue(forge.capabilities.contains(.issueTriage))
+        XCTAssertEqual(ForgeCapabilities.issueTriage.rawValue, 1 << 22)
         let issue = makeIssue(host: .testGitboy)
         let path = gitboyBase + "/issues/13"
         let labelsPath = gitboyBase + "/labels"

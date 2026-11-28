@@ -110,8 +110,8 @@ public struct GitboyDeviceFlow: Sendable {
     ///
     /// This is the first request to an address a person typed, so it is also
     /// where a wrong address shows: an answer that is not gitboy's is reported
-    /// as that, and the approval page must be on the instance itself (https,
-    /// same host and port, no credentials in the link). A page anywhere else
+    /// as that, and the approval page must be on the instance itself (same scheme,
+    /// host and port, with no credentials in the link). A page anywhere else
     /// would have the person approve a code on a site they did not choose.
     public func requestCode() async throws -> GitboyDeviceCode {
         let body = try JSONSerialization.data(withJSONObject: [
