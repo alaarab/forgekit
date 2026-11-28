@@ -182,6 +182,11 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Rebase a branch on the server.
     public static let canRebaseBranch = ForgeCapabilities(rawValue: 1 << 19)
 
+    /// Test working-tree changes in CI without pushing a branch.
+    public static let canTestSnapshots = ForgeCapabilities(rawValue: 1 << 20)
+    /// Read several JSON endpoints in one request.
+    public static let canBatchReads = ForgeCapabilities(rawValue: 1 << 21)
+
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
@@ -192,7 +197,8 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
         .pullRequests, .cancelJob, .playJob, .accountRunners,
-        .pullComments, .pullDiffs, .agentSessions, .hasBranchStatus, .canRebaseBranch,
+        .pullComments, .pullDiffs, .agentSessions,
+        .hasBranchStatus, .canRebaseBranch, .canTestSnapshots, .canBatchReads,
         .startRuns, .autoMerge, .updateBranch, .markReady,
     ]
 }
@@ -347,6 +353,11 @@ public protocol Forge: Sendable {
     /// The branch must still be at `expectedHeadSHA`.
     func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String?,
                       expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult
+    /// Test working-tree changes. Nil means the snapshot did not produce a pipeline.
+    func testSnapshot(in repo: ForgeRepo, baseSHA: String, changes: [ForgeSnapshotChange],
+                      message: String?, workspace: String?) async throws -> ForgeRun?
+    /// Read several API paths and return one response per path, in the same order.
+    func batch(_ paths: [String]) async throws -> [ForgeBatchResponse]
 }
 
 extension Forge {
@@ -416,6 +427,15 @@ extension Forge {
     public func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String? = nil,
                              expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult {
         try refuse("rebase a branch")
+    }
+
+    public func testSnapshot(in repo: ForgeRepo, baseSHA: String, changes: [ForgeSnapshotChange],
+                             message: String? = nil, workspace: String? = nil) async throws -> ForgeRun? {
+        try refuse("test a working-tree snapshot")
+    }
+
+    public func batch(_ paths: [String]) async throws -> [ForgeBatchResponse] {
+        try refuse("batch API reads")
     }
 
     public func markReady(_ pull: ForgePullRequest) async throws {
