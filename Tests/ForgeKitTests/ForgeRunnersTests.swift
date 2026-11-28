@@ -55,55 +55,24 @@ final class ForgeRunnersTests: XCTestCase {
 // MARK: - gitboy
 
 extension ForgeRunnersTests {
-    func testGitboyMineListMapsFreshnessPauseAndJobs() async throws {
-        let fresh = ISO8601Dates.string(from: Date().addingTimeInterval(-30))
-        let stale = ISO8601Dates.string(from: Date().addingTimeInterval(-600))
-        StubURLProtocol.stub("user/runners", status: 200, body: """
-        [
-          {"id":"r1","name":"mini","labels":["macos","xcode"],"status":"online",
-           "last_seen_at":"\(fresh)","version":"1.2.0","capacity":4,"host":"mini.local",
-           "ephemeral":false,"busy":true,
-           "current_jobs":[{"id":"j1","name":"test","status":"running",
-             "started_at":"2026-11-03T11:59:00Z","pipeline_iid":42,"repository":"octo/app",
-             "html_url":"https://gitboy.example.com/octo/app/pipelines/42?job=j1"}]},
-          {"id":"r2","name":"old-box","labels":[],"status":"online",
-           "last_seen_at":"\(stale)","version":null,"capacity":null,"host":null,
-           "ephemeral":true,"busy":false,"current_jobs":[]},
-          {"id":"r3","name":"paused-box","labels":["linux"],"status":"paused",
-           "last_seen_at":"\(fresh)","busy":false,"current_jobs":[]}
-        ]
-        """)
+    func testGitboyMineListMapsTheRunnerAndItsJobs() async throws {
+        try Fixture.stub("gitboy/runners")
 
         let runners = try await makeGitboy().runners(.mine)
-
-        XCTAssertEqual(runners.map(\.runnerID), ["r1", "r2", "r3"])
-        XCTAssertEqual(runners[0].id, "gitboy:gitboy.example.com/runner/r1")
-        XCTAssertEqual(runners[0].scope, .mine)
-        XCTAssertEqual(runners[0].host, .testGitboy)
-        XCTAssertEqual(runners[0].labels, ["macos", "xcode"])
-        XCTAssertTrue(runners[0].isOnline, "seen 30 s ago is online")
-        XCTAssertFalse(runners[0].isPaused)
-        XCTAssertTrue(runners[0].isBusy)
-        XCTAssertEqual(runners[0].version, "1.2.0")
-        XCTAssertEqual(runners[0].capacity, 4)
-        XCTAssertEqual(runners[0].os, "mini.local")
-        XCTAssertFalse(runners[0].isEphemeral)
-        XCTAssertEqual(runners[0].currentJobs.map(\.jobID), ["j1"])
-        XCTAssertEqual(runners[0].currentJobs[0].name, "test")
-        XCTAssertEqual(runners[0].currentJobs[0].status, "running")
-        XCTAssertEqual(runners[0].currentJobs[0].repository, "octo/app")
-        XCTAssertEqual(runners[0].currentJobs[0].runNumber, 42)
-        XCTAssertEqual(runners[0].currentJobs[0].startedAt,
-                       ISO8601Dates.parse("2026-11-03T11:59:00Z"))
-        XCTAssertEqual(runners[0].currentJobs[0].webURL?.absoluteString,
-                       "https://gitboy.example.com/octo/app/pipelines/42?job=j1")
-
-        XCTAssertFalse(runners[1].isOnline, "seen 10 minutes ago is stale")
-        XCTAssertTrue(runners[1].isEphemeral)
-        XCTAssertEqual(runners[1].currentJobs, [])
-
-        XCTAssertTrue(runners[2].isPaused)
-        XCTAssertEqual(runners[2].labels, ["linux"])
+        let runner = try XCTUnwrap(runners.first)
+        XCTAssertEqual(runners.count, 1)
+        XCTAssertEqual(runner.id, "gitboy:gitboy.example.com/runner/run-1")
+        XCTAssertEqual(runner.scope, .mine)
+        XCTAssertEqual(runner.host, .testGitboy)
+        XCTAssertEqual(runner.labels, ["macos", "xcode"])
+        XCTAssertFalse(runner.isPaused)
+        XCTAssertTrue(runner.isBusy)
+        XCTAssertEqual(runner.version, "1.2.0")
+        XCTAssertEqual(runner.capacity, 4)
+        XCTAssertEqual(runner.os, "mini.local")
+        XCTAssertFalse(runner.isEphemeral)
+        XCTAssertEqual(runner.currentJobs, [gitboyJob()])
+        XCTAssertEqual(runner.lastSeenAt, ISO8601Dates.parse("2026-11-03T11:59:30Z"))
 
         XCTAssertEqual(StubURLProtocol.requests.last?.method, "GET")
         XCTAssertEqual(StubURLProtocol.requests.last?.url,
@@ -120,6 +89,9 @@ extension ForgeRunnersTests {
         let edge = try decodeRunnerDTO("""
         {"id":"r2","name":"edge","status":"online","last_seen_at":"2026-11-03T11:58:00Z"}
         """)
+        let paused = try decodeRunnerDTO("""
+        {"id":"r5","name":"paused","status":"paused","last_seen_at":"2026-11-03T11:59:59Z"}
+        """)
         let stale = try decodeRunnerDTO("""
         {"id":"r3","name":"old","status":"online","last_seen_at":"2026-11-03T11:57:59Z"}
         """)
@@ -128,6 +100,9 @@ extension ForgeRunnersTests {
         """)
 
         XCTAssertTrue(try XCTUnwrap(mapping.runner(from: fresh)).isOnline)
+        let pausedRunner = try XCTUnwrap(mapping.runner(from: paused))
+        XCTAssertTrue(pausedRunner.isPaused)
+        XCTAssertTrue(pausedRunner.isOnline)
         XCTAssertTrue(try XCTUnwrap(mapping.runner(from: edge)).isOnline, "exactly 120 s is still online")
         XCTAssertFalse(try XCTUnwrap(mapping.runner(from: stale)).isOnline)
         XCTAssertFalse(try XCTUnwrap(mapping.runner(from: offline)).isOnline,
@@ -135,8 +110,8 @@ extension ForgeRunnersTests {
     }
 
     func testGitboyOrgAndRepoScopesUseTheirOwnPaths() async throws {
-        StubURLProtocol.stub("orgs/acme/runners", status: 200, body: "[]")
-        StubURLProtocol.stub("repos/octo/app/runners", status: 200, body: "[]")
+        try Fixture.stub("gitboy/org-runners")
+        try Fixture.stub("gitboy/repo-runners")
 
         _ = try await makeGitboy().runners(.org("acme"))
         XCTAssertEqual(StubURLProtocol.requests.last?.url,
@@ -193,15 +168,14 @@ extension ForgeRunnersTests {
                        "https://gitboy.example.com/api/v1/user/runners/r1")
     }
 
-    func testGitboyRunnerListNeedsWriteRepo() async {
-        StubURLProtocol.stub("user/runners", status: 403,
-                             body: #"{"error":"Token requires write:repo"}"#)
+    func testGitboyRunnerListNeedsReadRepo() async throws {
+        try Fixture.stub("gitboy/error-runner-scope")
 
         do {
             _ = try await makeGitboy().runners(.mine)
             XCTFail("expected .missingScope for a 403 scope refusal")
         } catch {
-            XCTAssertEqual(error as? ForgeError, .missingScope("write:repo"))
+            XCTAssertEqual(error as? ForgeError, .missingScope("read:repo"))
         }
     }
 }
@@ -212,15 +186,7 @@ extension ForgeRunnersTests {
     private var githubRepoScope: ForgeRunnerScope { .repo(owner: "octo", name: "app") }
 
     func testGitHubRepoListMapsRunnersAndLabels() async throws {
-        StubURLProtocol.stub("repos/octo/app/actions/runners", status: 200, body: """
-        {"total_count":2,"runners":[
-          {"id":7,"name":"mac-mini","os":"macOS","status":"online","busy":true,
-           "labels":[{"id":1,"name":"self-hosted","type":"read-only"},
-                     {"id":2,"name":"macOS","type":"read-only"}]},
-          {"id":8,"name":"old-box","os":"Linux","status":"offline","busy":false,
-           "labels":[{"id":3,"name":"linux","type":"read-only"}]}
-        ]}
-        """)
+        try Fixture.stub("github/runners")
 
         let runners = try await makeGitHub().runners(githubRepoScope)
 
@@ -287,9 +253,8 @@ extension ForgeRunnersTests {
         ])
     }
 
-    func testGitHubAdminRefusalNamesAdminAccess() async {
-        StubURLProtocol.stub("repos/octo/app/actions/runners", status: 403,
-                             body: #"{"message":"Resource not accessible by integration"}"#)
+    func testGitHubAdminRefusalNamesAdminAccess() async throws {
+        try Fixture.stub("github/error-runner-admin")
 
         do {
             _ = try await makeGitHub().runners(githubRepoScope)

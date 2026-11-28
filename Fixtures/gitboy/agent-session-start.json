@@ -1,0 +1,43 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/issues/12/agent-sessions"
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "id": "5f0c1d2e-0000-4000-8000-000000000001",
+      "issue_index": 12,
+      "repository": {
+        "id": "r1",
+        "full_name": "octo/app"
+      },
+      "runner": {
+        "id": "run-1",
+        "name": "mini"
+      },
+      "harness": "claude",
+      "status": "queued",
+      "branch": "agent/12-5f0c1d2e",
+      "requested_by": "u1",
+      "requested_by_username": "octo",
+      "pull_request": null,
+      "error_code": null,
+      "created_at": "2026-11-03T10:00:00.000Z",
+      "updated_at": "2026-11-03T10:05:00.000Z"
+    }
+  },
+  "expected": {
+    "sessionID": "5f0c1d2e-0000-4000-8000-000000000001",
+    "status": "queued",
+    "harness": "claude"
+  },
+  "required": [
+    "$.id",
+    "$.issue_index",
+    "$.repository.full_name",
+    "$.harness",
+    "$.status",
+    "$.pull_request"
+  ]
+}

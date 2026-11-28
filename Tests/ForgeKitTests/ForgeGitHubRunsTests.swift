@@ -81,10 +81,7 @@ final class ForgeGitHubRunsTests: XCTestCase {
 
 extension ForgeGitHubRunsTests {
     func testRunsMapBothWordsAndKeepTheDisplayTitle() async throws {
-        StubURLProtocol.stub("actions/runs?", status: 200, body: runsPage([
-            runJSON(id: 12, status: "completed", conclusion: "failure", displayTitle: "Fix the build"),
-            runJSON(id: 11, status: "completed", conclusion: "success"),
-        ]))
+        try Fixture.stub("github/runs")
 
         let page = try await makeForge().runs(in: repo(), branch: nil, cursor: nil)
 
@@ -162,22 +159,8 @@ extension ForgeGitHubRunsTests {
 
 extension ForgeGitHubRunsTests {
     func testRunDetailKeepsEveryJobAndNeverKeysByName() async throws {
-        StubURLProtocol.stub("actions/runs/77/jobs", status: 200, body: """
-        {"total_count":3,"jobs":[
-          {"id":902,"run_attempt":1,"name":"test","status":"completed","conclusion":"success",
-           "started_at":"2026-11-03T09:01:00Z","completed_at":"2026-11-03T09:02:00Z",
-           "runner_name":"ubuntu-latest",
-           "html_url":"https://github.com/octo/app/actions/runs/77/job/902"},
-          {"id":901,"run_attempt":1,"name":"test","status":"completed","conclusion":"failure",
-           "started_at":"2026-11-03T09:00:00Z","completed_at":"2026-11-03T09:00:30Z",
-           "runner_name":"ubuntu-latest",
-           "html_url":"https://github.com/octo/app/actions/runs/77/job/901"},
-          {"id":903,"run_attempt":1,"name":"build","status":"completed","conclusion":"failure",
-           "html_url":"https://github.com/octo/app/actions/runs/77/job/903"}
-        ]}
-        """)
-        StubURLProtocol.stub("actions/runs/77", status: 200, body: runJSON(id: 77, status: "completed",
-                                                                         conclusion: "failure"))
+        try Fixture.stub("github/run-jobs")
+        try Fixture.stub("github/run")
 
         let detail = try await makeForge().run(in: repo(), id: "77")
 

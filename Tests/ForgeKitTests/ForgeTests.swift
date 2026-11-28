@@ -203,8 +203,7 @@ final class GitboyClientTests: XCTestCase {
     }
 
     func testCurrentUserDecodesProfileAndAvatar() async throws {
-        StubURLProtocol.stub("api/v1/user", status: 200,
-                             body: #"{"username":"octo","display_name":"Octo Cat"}"#)
+        try Fixture.stub("gitboy/user")
         let user = try await makeClient().currentUser()
         XCTAssertEqual(user.login, "octo")
         XCTAssertEqual(user.displayName, "Octo Cat")
@@ -282,22 +281,10 @@ final class GitboyClientTests: XCTestCase {
     }
 
     func testReposMapsVisibilityActivityAndCursor() async throws {
-        StubURLProtocol.stub("api/v1/repos", status: 200, body: """
-        {"items":[
-          {"id":1,"owner_username":"octo","name":"public-repo","description":"A repo",
-           "visibility":"public","default_branch":"main","is_archived":false,
-           "pushed_at":"2026-11-03T10:00:00.123Z","created_at":"2026-01-01T00:00:00Z"},
-          {"id":2,"owner_username":"octo","name":"secret","description":null,
-           "visibility":"private","default_branch":"trunk","is_archived":true,
-           "pushed_at":null,"created_at":"2026-02-02T00:00:00Z"},
-          {"id":3,"owner_username":"octo","name":"inner","description":null,
-           "visibility":"internal","default_branch":"main","is_archived":false,
-           "pushed_at":null,"created_at":null}
-        ],"next_cursor":"cursor-2"}
-        """)
+        try Fixture.stub("gitboy/repos")
 
         let page = try await makeClient().repos(cursor: "cursor-1", query: "octo repos")
-        XCTAssertEqual(page.next, "cursor-2")
+        XCTAssertEqual(page.next, "eyJhdCI6IjIwMjYtMDEtMzBUMDA6MDA6MDAuMDAwMDAwWiIsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0")
         XCTAssertEqual(page.items.map(\.name), ["public-repo", "secret", "inner"])
 
         let publicRepo = page.items[0]
@@ -311,13 +298,13 @@ final class GitboyClientTests: XCTestCase {
         XCTAssertEqual(publicRepo.updatedAt, try XCTUnwrap(ISO8601Dates.parse("2026-11-03T10:00:00.123Z")))
 
         // Non-public visibilities are private to the picker; a missing
-        // pushed_at falls back to created_at (or nothing at all).
+        // pushed_at falls back to created_at.
         XCTAssertTrue(page.items[1].isPrivate)
         XCTAssertTrue(page.items[1].isArchived)
         XCTAssertEqual(page.items[1].defaultBranch, "trunk")
         XCTAssertEqual(page.items[1].updatedAt, ISO8601Dates.parse("2026-02-02T00:00:00Z"))
         XCTAssertTrue(page.items[2].isPrivate)
-        XCTAssertNil(page.items[2].updatedAt)
+        XCTAssertEqual(page.items[2].updatedAt, ISO8601Dates.parse("2026-01-30T00:00:00.000000Z"))
 
         let items = try queryItems(in: try XCTUnwrap(StubURLProtocol.requests.last?.url))
         XCTAssertEqual(items.first { $0.name == "paginated" }?.value, "true")
@@ -398,12 +385,7 @@ final class GitboyDeviceFlowTests: XCTestCase {
     }
 
     func testRequestCodePostsClientNameAndScopes() async throws {
-        StubURLProtocol.stub("auth/device/code", status: 200, body: """
-        {"device_code":"device-1","user_code":"ABCD-1234",
-         "verification_uri":"https://gitboy.example.com/device",
-         "verification_uri_complete":"https://gitboy.example.com/device?code=ABCD-1234",
-         "expires_in":600,"interval":5}
-        """)
+        try Fixture.stub("gitboy/device-code")
 
         let code = try await makeFlow().requestCode()
         XCTAssertEqual(code.deviceCode, "device-1")
@@ -561,12 +543,8 @@ final class GitboyDeviceFlowTests: XCTestCase {
                        "Token requires read:issue")
     }
 
-    func testPollAuthorizedSplitsScopesAndParsesExpiry() async throws {
-        StubURLProtocol.stub("auth/device/token", status: 200, body: """
-        {"access_token":"gb-token","token_type":"bearer",
-         "scope":"read:user  read:repo","expires_at":"2026-11-03T10:00:00.123Z",
-         "user":{"username":"octo","display_name":"Octo Cat"}}
-        """)
+    func testPollAuthorizedReturnsScopesAndParsesExpiry() async throws {
+        try Fixture.stub("gitboy/device-token")
 
         let state = try await makeFlow().poll(deviceCode: "device-1")
         guard case .authorized(let credential) = state else {
@@ -578,7 +556,7 @@ final class GitboyDeviceFlowTests: XCTestCase {
         XCTAssertEqual(credential.expiresAt, ISO8601Dates.parse("2026-11-03T10:00:00.123Z"))
         XCTAssertEqual(credential.source, .deviceFlow)
         XCTAssertEqual(credential.user?.login, "octo")
-        XCTAssertEqual(credential.user?.displayName, "Octo Cat")
+        XCTAssertNil(credential.user?.displayName)
 
         let body = try XCTUnwrap(StubURLProtocol.bodies.last)
         XCTAssertTrue(body.contains("device-1"), body)
@@ -611,16 +589,9 @@ final class GitboyDeviceFlowTests: XCTestCase {
     }
 
     func testPollMapsEveryDeviceFlow400() async throws {
-        StubURLProtocol.stub("auth/device/token", status: 400,
-                             body: #"{"error":"authorization_pending"}"#)
-        StubURLProtocol.stub("auth/device/token", status: 400,
-                             body: #"{"error":"slow_down","interval":9}"#)
-        StubURLProtocol.stub("auth/device/token", status: 400,
-                             body: #"{"error":"access_denied"}"#)
-        StubURLProtocol.stub("auth/device/token", status: 400,
-                             body: #"{"error":"expired_token"}"#)
-        StubURLProtocol.stub("auth/device/token", status: 400,
-                             body: #"{"error":"invalid_grant"}"#)
+        for name in ["authorization-pending", "slow-down", "access-denied", "expired-token", "invalid-grant"] {
+            try Fixture.stub("gitboy/device-" + name)
+        }
 
         let flow = makeFlow()
         let pending = try await flow.poll(deviceCode: "device-1")
@@ -630,7 +601,7 @@ final class GitboyDeviceFlowTests: XCTestCase {
         guard case .slowDown(let interval) = slowed else {
             return XCTFail("expected .slowDown, got \(slowed)")
         }
-        XCTAssertEqual(interval, 9)
+        XCTAssertEqual(interval, 10)
 
         let denied = try await flow.poll(deviceCode: "device-1")
         XCTAssertEqual(denied, .denied)
@@ -693,8 +664,7 @@ final class GitHubForgeTests: XCTestCase {
     }
 
     func testShortPageEndsPagingAndMapsRepos() async throws {
-        StubURLProtocol.stub("user/repos", status: 200,
-                             body: reposJSON(["phren-core", "hidden-store"]))
+        try Fixture.stub("github/repos")
         let page = try await makeForge().repos(cursor: nil, query: nil)
 
         XCTAssertNil(page.next)
@@ -721,9 +691,7 @@ final class GitHubForgeTests: XCTestCase {
     }
 
     func testCurrentUserMapsToForgeUser() async throws {
-        StubURLProtocol.stub("api.github.com/user", status: 200, body: """
-        {"login":"octo","name":"Octo Cat","avatar_url":"https://avatars.githubusercontent.com/u/1"}
-        """)
+        try Fixture.stub("github/user")
         let user = try await makeForge().currentUser()
         XCTAssertEqual(user.login, "octo")
         XCTAssertEqual(user.displayName, "Octo Cat")

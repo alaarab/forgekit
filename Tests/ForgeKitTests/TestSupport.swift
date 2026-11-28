@@ -60,6 +60,10 @@ final class StubURLProtocol: URLProtocol {
         routes[urlContains, default: []].append(Stubbed(status: status, headers: headers, body: body, redirect: redirect))
     }
 
+    static func stub(method: String, path: String, status: Int, body: String) {
+        stub(method + " " + path, status: status, body: body)
+    }
+
     static var requests: [(method: String, url: String)] {
         lock.lock(); defer { lock.unlock() }
         return log
@@ -85,10 +89,12 @@ final class StubURLProtocol: URLProtocol {
         // Longest match wins ("contents/phren.root.yaml" beats "repos/"), with
         // alphabetical order breaking ties so routing never depends on the
         // dictionary's iteration order.
-        let key = routes.keys
+        let path = URLComponents(string: url)?.percentEncodedPath ?? ""
+        let fixtureKey = method + " " + path
+        let key = routes[fixtureKey] == nil ? routes.keys
             .filter { url.contains($0) }
             .sorted { $0.count == $1.count ? $0 < $1 : $0.count > $1.count }
-            .first
+            .first : fixtureKey
         guard let key, var queued = routes[key], !queued.isEmpty else {
             return Stubbed(status: 404, headers: [:], body: #"{"message":"Not Found"}"#)
         }

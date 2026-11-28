@@ -1,0 +1,51 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pipelines?limit=20"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "iid": 7,
+        "sha": "head-sha",
+        "ref": "refs/heads/pulls",
+        "status": "failed",
+        "source": "push",
+        "author_username": "octo",
+        "workflow_path": ".github/workflows/ci.yml",
+        "created_at": "2026-11-03T10:00:00Z",
+        "finished_at": "2026-11-03T10:09:00Z",
+        "html_url": "https://gitboy.example.com/octo/app/pipelines/7"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "name": "build",
+      "state": "failing",
+      "group": "build",
+      "detail": "script_failure"
+    },
+    {
+      "name": "audit",
+      "state": "pending",
+      "group": "nightly"
+    },
+    {
+      "name": "lint",
+      "state": "passing",
+      "group": "test"
+    },
+    {
+      "name": "deploy",
+      "state": "skipped",
+      "group": "deploy"
+    }
+  ],
+  "required": [
+    "$[*].iid",
+    "$[*].sha",
+    "$[*].status"
+  ]
+}
