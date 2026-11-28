@@ -7,7 +7,7 @@ import FoundationNetworking
 /// `GitHubForge` makes, with a bearer token and origin-pinned redirects.
 ///
 /// This is the client ForgeKit can use alone. An app with GitHub requests of
-/// its own (file contents, refs, sign-in) builds them on the public `request`
+/// its own builds them on the public `request`
 /// and `get` in an extension, so there is one copy of the auth, redirect and
 /// throttling rules. An app's existing client can conform to
 /// `GitHubTransport` instead; see `PHRENKIT_ADAPTER.md`.

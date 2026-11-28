@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Browse directory trees, bounded file previews, READMEs, branches, tags and
+  commits with diffs on GitHub and gitboy.
+- `ForgeCapabilities.codeBrowsing` lets apps show browsing on supported
+  transports.
+
 ## 0.3.4
 
 ### Added

@@ -10,7 +10,8 @@ two hosts, so one set of screens works against either:
 
 What it covers on both hosts: the signed-in user, repositories, issues, pull
 requests (detail, reviews, checks, merge, merge when green, update branch,
-conversation, diff), CI runs, jobs and logs, starting a run, and runners.
+conversation, diff), directory trees, file previews, READMEs, branches, tags,
+commit history and diffs, CI runs, jobs and logs, starting a run, and runners.
 gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
 an issue to an agent on one of your computers).
 `forge.capabilities` says what a host can do, so a screen shows or hides a
@@ -23,6 +24,27 @@ It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 ForgeKit depends on Foundation only. On Apple platforms it uses Security for
 the gitboy credential Keychain; elsewhere it falls back to an in-memory store
 for tests.
+
+## Browsing code
+
+Check `forge.capabilities.contains(.codeBrowsing)` before offering code browsing.
+An empty tree path lists the root, and a nil ref uses the default branch.
+Pass `ForgePage.next` back as the cursor to continue listing branches, tags
+or commits. Commit history can be filtered by path. GitHub limits directory
+listings to 1,000 entries.
+
+`file(in:ref:path:)` reads a preview of up to 1 MiB. Pass `maxBytes` to
+choose another limit. The result contains the bytes, the full size when known,
+and a truncation flag. `text` is available for UTF-8 previews. Binary
+detection covers the bytes read. gitboy file previews use its media route,
+which can serve linked Git LFS objects. Host file size limits still apply.
+
+`readme(in:ref:)` returns nil when the host responds with a 404. Other errors
+are thrown. A commit detail's diff can be nil when the host omits a large diff.
+
+gitboy tokens need `read:repo` and fine-grained GitHub tokens need repository
+Contents read permission. Apps with a custom GitHub transport can implement
+`GitHubCodeTransport` to enable code browsing.
 
 ## Who uses it
 
