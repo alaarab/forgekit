@@ -10,9 +10,9 @@ two hosts, so one set of screens works against either:
 
 What it covers on both hosts: the signed-in user, repositories, issues, pull
 requests (detail, reviews, checks, merge, merge when green, update branch,
-conversation, diff), CI runs, jobs and logs, starting a run, and runners.
-gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
-an issue to an agent on one of your computers).
+conversation, diff), CI runs, jobs and logs, starting and watching runs, and runners.
+gitboy adds live logs over SSE, pausing runners, and starting and watching
+agent sessions on your computers.
 `forge.capabilities` says what a host can do, so a screen shows or hides a
 control instead of asking which host it is on.
 
@@ -56,6 +56,27 @@ let info = try await GitboyClient(host: host, token: pasted).tokenInfo()
 For GitHub requests ForgeKit does not make (file contents, refs), extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
 redirect and throttling rules exist once.
+
+## Watch runs and agent sessions
+
+`forge.watch(run)` yields the current run detail, including jobs, and then each
+change through completion. gitboy streams pipeline events on Apple platforms.
+GitHub and gitboy on Linux poll with backoff and wait out rate limits.
+
+```swift
+for try await detail in forge.watch(run) {
+    render(detail)
+}
+```
+
+`forge.watch(session)` follows the same pattern for agent sessions. Check
+`.watchAgentSessions` before offering it. GitHub apps can supply a session read
+by conforming their adapter to `GitHubAgentSessionTransport`. Cancel the
+consumer's task to stop the underlying work.
+
+For paginated lists, append each `ForgePage` to a `ForgePagedList` and use its
+`nextCursor` to fetch more. Refresh with the first page to update the top of the
+list while keeping later pages. Items are deduplicated by ID.
 
 ## Pin an exact version
 

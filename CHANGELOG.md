@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Watch CI runs through completion with `Forge.watch(run)`. gitboy streams
+  pipeline events with reconnect, and GitHub and Linux poll with backoff.
+- Watch agent sessions with `Forge.watch(session)` on gitboy and on GitHub
+  adapters that supply a session read.
+- `ForgePagedList` merges pages by ID and keeps later pages when the first
+  page is refreshed.
+
 ## 0.3.4
 
 ### Added
