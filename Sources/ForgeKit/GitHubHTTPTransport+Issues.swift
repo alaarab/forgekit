@@ -79,3 +79,95 @@ extension GitHubHTTPTransport {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 }
+
+extension GitHubHTTPTransport: GitHubIssueTriageTransport {
+    public func editIssue(owner: String, repo: String, number: Int, title: String?,
+                          body: String?) async throws -> GitHubIssueDTO {
+        var fields: [String: String] = [:]
+        fields["title"] = title
+        fields["body"] = body
+        let path = try Self.repoPath(owner: owner, repo: repo) + "/issues/\(number)"
+        let data = try await sendIssueTriage(path, method: "PATCH", fields: fields)
+        return try JSONDecoder().decode(GitHubIssueDTO.self, from: data)
+    }
+
+    public func setIssueLabels(owner: String, repo: String, number: Int,
+                               names: [String]) async throws -> [ForgeLabel] {
+        let path = try Self.repoPath(owner: owner, repo: repo) + "/issues/\(number)/labels"
+        let data = try await sendIssueTriage(path, method: "PUT", fields: ["labels": names])
+        return try JSONDecoder().decode([GitHubIssueLabelDTO].self, from: data).compactMap(\.forgeLabel)
+    }
+
+    public func setIssueAssignees(owner: String, repo: String, number: Int,
+                                  logins: [String]) async throws -> GitHubIssueDTO {
+        let path = try Self.repoPath(owner: owner, repo: repo) + "/issues/\(number)"
+        let data = try await sendIssueTriage(path, method: "PATCH", fields: ["assignees": logins])
+        return try JSONDecoder().decode(GitHubIssueDTO.self, from: data)
+    }
+
+    public func listLabels(owner: String, repo: String) async throws -> [ForgeLabel] {
+        var next: String? = try Self.repoPath(owner: owner, repo: repo) + "/labels?per_page=100"
+        var visited: Set<String> = []
+        var labels: [ForgeLabel] = []
+        while let path = next {
+            guard visited.insert(path).inserted else { throw GitHubError.invalidResponse }
+            let (data, http) = try await request(path)
+            try Self.ensureOK(http, data: data, path: path)
+            labels.append(contentsOf: try JSONDecoder().decode([GitHubIssueLabelDTO].self, from: data)
+                .compactMap(\.forgeLabel))
+            next = Self.issueNextPage(http)
+        }
+        return labels
+    }
+
+    public func addIssueReaction(owner: String, repo: String, number: Int,
+                                 content: ForgeReaction) async throws {
+        let path = try Self.repoPath(owner: owner, repo: repo) + "/issues/\(number)/reactions"
+        _ = try await sendIssueTriage(path, method: "POST", fields: ["content": content.rawValue])
+    }
+
+    public func removeIssueReaction(owner: String, repo: String, number: Int,
+                                    content: ForgeReaction) async throws {
+        let viewer = try await currentUser()
+        let base = try Self.repoPath(owner: owner, repo: repo) + "/issues/\(number)/reactions"
+        var next: String? = base + "?per_page=100&content=\(Self.queryValue(content.rawValue))"
+        var visited: Set<String> = []
+        while let path = next {
+            guard visited.insert(path).inserted else { throw GitHubError.invalidResponse }
+            let (data, http) = try await request(path)
+            try Self.ensureOK(http, data: data, path: path)
+            let reactions = try JSONDecoder().decode([GitHubIssueReactionDTO].self, from: data)
+            if let reaction = reactions.first(where: { $0.content == content.rawValue && $0.user?.login == viewer.login }) {
+                let target = base + "/\(reaction.id)"
+                let (data, response) = try await request(target, method: "DELETE")
+                try Self.ensureOK(response, data: data, method: "DELETE", path: target)
+                return
+            }
+            next = Self.issueNextPage(http)
+        }
+    }
+
+    private func sendIssueTriage(_ path: String, method: String, fields: [String: Any]) async throws -> Data {
+        let payload = try JSONSerialization.data(withJSONObject: fields)
+        let (data, http) = try await request(path, method: method, body: payload)
+        try Self.ensureOK(http, data: data, method: method, path: path)
+        return data
+    }
+
+    private static func issueNextPage(_ response: HTTPURLResponse) -> String? {
+        for link in response.value(forHTTPHeaderField: "Link")?.split(separator: ",") ?? [] {
+            guard let start = link.firstIndex(of: "<"), let end = link.firstIndex(of: ">"), start < end,
+                  link[link.index(after: end)...].split(separator: ";").contains(where: {
+                      $0.trimmingCharacters(in: .whitespaces) == #"rel="next""#
+                  }) else { continue }
+            return String(link[link.index(after: start)..<end])
+        }
+        return nil
+    }
+}
+
+private struct GitHubIssueReactionDTO: Decodable {
+    let id: Int
+    let user: GitHubPullActor?
+    let content: String
+}
