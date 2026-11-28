@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `ForgeKitTesting` provides an in-memory `FixtureForge` with replaceable
+  sample data, simulated latency, and one-shot errors for demos and UI tests.
+
 ## 0.3.4
 
 ### Added
