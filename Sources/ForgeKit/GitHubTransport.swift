@@ -89,3 +89,26 @@ public protocol GitHubPullAutomationTransport: GitHubTransport {
                           expectedHeadSHA: String?) async throws
     func markPullReady(pullNodeID: String) async throws
 }
+
+/// Editing issues, managing labels and assignees, and reacting to issues.
+public protocol GitHubIssueTriageTransport: GitHubTransport {
+    func editIssue(owner: String, repo: String, number: Int, title: String?,
+                   body: String?) async throws -> GitHubIssueDTO
+    func setIssueLabels(owner: String, repo: String, number: Int,
+                        names: [String]) async throws -> [ForgeLabel]
+    func setIssueAssignees(owner: String, repo: String, number: Int,
+                           logins: [String]) async throws -> GitHubIssueDTO
+    func listLabels(owner: String, repo: String) async throws -> [ForgeLabel]
+    func addIssueReaction(owner: String, repo: String, number: Int,
+                          content: ForgeReaction) async throws
+    func removeIssueReaction(owner: String, repo: String, number: Int,
+                             content: ForgeReaction) async throws
+}
+
+/// Inbox and repository subscriptions for transports that support notifications.
+public protocol GitHubNotificationTransport: GitHubTransport {
+    func notifications(unreadOnly: Bool, cursor: String?) async throws -> ForgePage<ForgeNotification>
+    func markRead(_ id: String) async throws
+    func markAllRead() async throws
+    func setWatching(_ watching: Bool, owner: String, repo: String) async throws
+}

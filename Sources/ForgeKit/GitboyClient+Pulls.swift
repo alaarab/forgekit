@@ -14,7 +14,7 @@ enum GitboyPullURLs {
     }
 
     private static func url(host: ForgeHost, path: String) -> URL {
-        URL(string: "https://\(host.domain)/\(path)") ?? host.webBase
+        URL(string: "\(host.scheme)://\(host.domain)/\(path)") ?? host.webBase
     }
 
     private static func segment(_ value: String) -> String {

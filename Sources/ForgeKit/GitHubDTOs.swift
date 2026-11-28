@@ -5,6 +5,7 @@ import Foundation
 struct GitHubIssueLabelDTO: Decodable, Sendable {
     let name: String?
     let color: String?
+    let description: String?
 }
 
 public struct GitHubIssueCommentDTO: Decodable, Sendable {

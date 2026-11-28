@@ -32,6 +32,15 @@ public struct GitHubForge: Forge {
         if client is any GitHubAgentSessionTransport {
             capabilities.insert(.watchAgentSessions)
         }
+        if !(client is any GitHubIssueTriageTransport) {
+            capabilities.remove(.issueTriage)
+        }
+        if !(client is any GitHubNotificationTransport) {
+            capabilities.remove(.notifications)
+        }
+        if !(client is any GitHubCodeTransport) {
+            capabilities.remove(.codeBrowsing)
+        }
         self.capabilities = capabilities
     }
 

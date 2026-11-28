@@ -7,81 +7,106 @@ public enum ForgeKind: String, Codable, Sendable, CaseIterable {
     case gitboy
 }
 
-/// A forge origin: the kind plus the bare host[:port] every request and link
-/// is built from. Stored and compared by `id` ("gitboy:git.example.com").
+/// A forge origin and the provider that serves it.
 public struct ForgeHost: Codable, Hashable, Sendable, Identifiable {
     public let kind: ForgeKind
-    /// Lowercased host name with optional :port, no scheme or path. "github.com", "git.example.com".
+    /// A lowercase host with optional port. IPv6 literals include brackets.
     public let domain: String
+    /// Whether this gitboy host uses plain HTTP.
+    public let allowsInsecureLocalHTTP: Bool
 
     public init(kind: ForgeKind, domain: String) {
+        self.init(kind: kind, domain: domain, allowsInsecureLocalHTTP: false)
+    }
+
+    private init(kind: ForgeKind, domain: String, allowsInsecureLocalHTTP: Bool) {
         self.kind = kind
         self.domain = domain
+        self.allowsInsecureLocalHTTP = allowsInsecureLocalHTTP
     }
 
-    public var id: String { "\(kind.rawValue):\(domain)" }
+    public var id: String {
+        allowsInsecureLocalHTTP ? "\(kind.rawValue):http://\(domain)" : "\(kind.rawValue):\(domain)"
+    }
 
-    /// https://<domain>/
+    var scheme: String { allowsInsecureLocalHTTP ? "http" : "https" }
+
+    /// The web origin with a trailing slash.
     public var webBase: URL {
-        URL(string: "https://\(domain)/") ?? Self.placeholderBase
+        URL(string: "\(scheme)://\(domain)/") ?? Self.placeholderBase
     }
 
-    /// github: https://api.github.com/   gitboy: https://<domain>/api/v1/   (trailing slash)
+    /// The API base with a trailing slash.
     public var apiBase: URL {
         switch kind {
         case .github:
             return URL(string: "https://api.github.com/")!
         case .gitboy:
-            return URL(string: "https://\(domain)/api/v1/") ?? Self.placeholderBase
+            return URL(string: "\(scheme)://\(domain)/api/v1/") ?? Self.placeholderBase
         }
     }
 
     public static let github = ForgeHost(kind: .github, domain: "github.com")
 
-    /// Only reachable through an unvalidated `init`; keeps `webBase`/`apiBase`
-    /// non-optional without force-unwrapping user input.
     private static let placeholderBase = URL(string: "https://localhost/")!
 
-    /// Normalizes user input: trims, lowercases, strips "https://", one trailing "/" and nothing else.
-    /// Throws ForgeError.invalidHost for: empty, whitespace inside, any path/query/fragment,
-    /// userinfo ("a@b"), "http://" scheme, or a domain that isn't a valid host[:port].
+    /// Builds a gitboy HTTPS host from an address, with an optional port.
     public static func gitboy(domain: String) throws -> ForgeHost {
+        try gitboy(domain: domain, allowInsecureLocalHTTP: false)
+    }
+
+    /// The HTTP opt-in applies to bare addresses and pasted HTTP URLs.
+    /// Pasted HTTPS URLs always use HTTPS. IPv6 literals require brackets.
+    public static func gitboy(domain: String, allowInsecureLocalHTTP: Bool) throws -> ForgeHost {
         var value = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var useHTTP = allowInsecureLocalHTTP
         if value.hasPrefix("https://") {
             value.removeFirst("https://".count)
+            useHTTP = false
+        } else if value.hasPrefix("http://") {
+            guard allowInsecureLocalHTTP else { throw ForgeError.invalidHost }
+            value.removeFirst("http://".count)
         }
         if value.hasSuffix("/") {
             value.removeLast()
         }
-        guard isValidHost(value) else { throw ForgeError.invalidHost }
-        return ForgeHost(kind: .gitboy, domain: value)
+        guard let address = ForgeHostAddress(value) else { throw ForgeError.invalidHost }
+        guard !useHTTP || address.isLocal else {
+            throw ForgeError.validation("Plain HTTP is only available for local gitboy addresses.")
+        }
+        return ForgeHost(kind: .gitboy, domain: address.domain, allowsInsecureLocalHTTP: useHTTP)
     }
 
-    /// A bare `name` or `name:port`. No scheme, credentials, path, query or
-    /// fragment can survive this: those characters are not in the allowed set.
-    ///
-    /// Public because `AgentSendLink` lives in the app and validates the host
-    /// it parsed out of an `agent-send://` link with the same rule.
+    /// Validates a bare host and optional port. IPv6 literals require brackets.
     public static func isValidHost(_ value: String) -> Bool {
-        guard !value.isEmpty, value.count <= 260,
-              value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              value.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
-        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count <= 2 else { return false }
-        let name = String(parts[0])
-        if parts.count == 2 {
-            let port = String(parts[1])
-            guard port.allSatisfy(\.isNumber), let number = Int(port), (1...65535).contains(number) else {
-                return false
+        ForgeHostAddress(value) != nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, domain, allowsInsecureLocalHTTP
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(ForgeKind.self, forKey: .kind)
+        let domain = try container.decode(String.self, forKey: .domain)
+        if try container.decodeIfPresent(Bool.self, forKey: .allowsInsecureLocalHTTP) == true {
+            guard kind == .gitboy, let address = ForgeHostAddress(domain.lowercased()), address.isLocal else {
+                throw DecodingError.dataCorruptedError(forKey: .allowsInsecureLocalHTTP, in: container,
+                                                       debugDescription: "Plain HTTP requires a local gitboy address.")
             }
+            self.init(kind: kind, domain: address.domain, allowsInsecureLocalHTTP: true)
+        } else {
+            self.init(kind: kind, domain: domain)
         }
-        // Underscores are tolerated for internal dev hosts; nothing else.
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-_")
-        guard name.rangeOfCharacter(from: allowed.inverted) == nil else { return false }
-        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
-        guard !labels.isEmpty else { return false }
-        return labels.allSatisfy { label in
-            !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(domain, forKey: .domain)
+        if allowsInsecureLocalHTTP {
+            try container.encode(true, forKey: .allowsInsecureLocalHTTP)
         }
     }
 }
@@ -177,23 +202,45 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Mark a draft pull request ready for review.
     public static let markReady     = ForgeCapabilities(rawValue: 1 << 17)
 
+    /// Read branch divergence, pull request, pipeline and protection together.
+    public static let hasBranchStatus = ForgeCapabilities(rawValue: 1 << 18)
+    /// Rebase a branch on the server.
+    public static let canRebaseBranch = ForgeCapabilities(rawValue: 1 << 19)
+
+    /// Test working-tree changes in CI without pushing a branch.
+    public static let canTestSnapshots = ForgeCapabilities(rawValue: 1 << 20)
+    /// Read several JSON endpoints in one request.
+    public static let canBatchReads = ForgeCapabilities(rawValue: 1 << 21)
+
+    /// Edit issues, manage labels and assignees, and react to issues.
+    public static let issueTriage   = ForgeCapabilities(rawValue: 1 << 22)
+
+    /// List notifications, mark them read, and watch repositories.
+    public static let notifications = ForgeCapabilities(rawValue: 1 << 23)
+
+    /// Browse repository files, refs and commit history.
+    public static let codeBrowsing  = ForgeCapabilities(rawValue: 1 << 24)
+
     /// Follow an agent session until it finishes.
-    public static let watchAgentSessions = ForgeCapabilities(rawValue: 1 << 18)
+    public static let watchAgentSessions = ForgeCapabilities(rawValue: 1 << 25)
     /// Follow a CI run until it finishes.
-    public static let watchRuns = ForgeCapabilities(rawValue: 1 << 19)
+    public static let watchRuns = ForgeCapabilities(rawValue: 1 << 26)
 
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
         .issues, .pipelines, .rerunWholeRun, .retryFailed, .runners,
         .pullRequests, .pullComments, .pullDiffs,
-        .startRuns, .autoMerge, .updateBranch, .markReady, .watchRuns,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage, .notifications,
+        .codeBrowsing, .watchRuns,
     ]
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
         .pullRequests, .cancelJob, .playJob, .accountRunners,
         .pullComments, .pullDiffs, .agentSessions,
-        .startRuns, .autoMerge, .updateBranch, .markReady, .watchRuns, .watchAgentSessions,
+        .hasBranchStatus, .canRebaseBranch, .canTestSnapshots, .canBatchReads,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage, .notifications,
+        .codeBrowsing, .watchRuns, .watchAgentSessions,
     ]
 }
 
@@ -215,7 +262,7 @@ public enum ForgeError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidHost:
-            return "That isn't a valid gitboy address. Use a host name like git.example.com."
+            return "That isn't a valid gitboy address. Use a host name like git.example.com or put an IPv6 address in brackets, like [fd00::1]."
         case .notSignedIn:
             return "You're not signed in to this host."
         case .unauthorized(let message):
@@ -302,6 +349,19 @@ public protocol Forge: Sendable {
     // so a conformer written against 0.1.0 keeps compiling. Check
     // `capabilities` before offering the control.
 
+    /// Edit the title or body. A nil value leaves that field unchanged.
+    func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue
+    /// Replace an issue's labels by name. Pass an empty array to clear them.
+    func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel]
+    /// Replace an issue's assignees by login. Pass an empty array to clear them.
+    func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue
+    /// List all labels defined in the repository.
+    func labels(in repo: ForgeRepo) async throws -> [ForgeLabel]
+    /// Add the signed-in user's reaction to an issue.
+    func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws
+    /// Remove the signed-in user's reaction from an issue.
+    func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws
+
     /// The conversation on a pull request, oldest first (the first page, up
     /// to 100). Review verdicts are in `pullRequest(in:number:)`, not here.
     func comments(on pull: ForgePullRequest) async throws -> [ForgeComment]
@@ -341,6 +401,42 @@ public protocol Forge: Sendable {
     /// Mark a draft ready for review.
     func markReady(_ pull: ForgePullRequest) async throws
 
+    /// Where a branch stands. Pass nil for the repository's default branch.
+    func branchStatus(in repo: ForgeRepo, branch: String?) async throws -> ForgeBranchStatus
+    /// Rebase onto another branch, or the default branch when `onto` is nil.
+    /// The branch must still be at `expectedHeadSHA`.
+    func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String?,
+                      expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult
+    /// Test working-tree changes. Nil means the snapshot did not produce a pipeline.
+    func testSnapshot(in repo: ForgeRepo, baseSHA: String, changes: [ForgeSnapshotChange],
+                      message: String?, workspace: String?) async throws -> ForgeRun?
+    /// Read several API paths and return one response per path, in the same order.
+    func batch(_ paths: [String]) async throws -> [ForgeBatchResponse]
+
+    /// One inbox page with unread items first, preserving host order within each group.
+    func notifications(unreadOnly: Bool, cursor: String?) async throws -> ForgePage<ForgeNotification>
+    /// Mark the notification with this host's inbox ID as read.
+    func markRead(_ id: String) async throws
+    /// Ask the host to mark all notifications as read.
+    func markAllRead() async throws
+    /// Start or stop watching a repository for notifications.
+    func setWatching(_ watching: Bool, repo: ForgeRepo) async throws
+
+    /// List a directory at `ref` (nil uses the default branch). An empty path lists the root.
+    func tree(in repo: ForgeRepo, ref: String?, path: String) async throws -> [ForgeTreeEntry]
+    /// Read up to `maxBytes` of a file. The byte limit must be positive.
+    func file(in repo: ForgeRepo, ref: String?, path: String, maxBytes: Int) async throws -> ForgeFileContent
+    /// Read the repository README with the default file limit. A 404 returns nil.
+    func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent?
+    /// List branches, starting after `cursor` when provided.
+    func branches(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeBranch>
+    /// List tags, starting after `cursor` when provided.
+    func tags(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeTag>
+    /// List commits at `ref` (nil uses the default branch), optionally filtered by path.
+    func commits(in repo: ForgeRepo, ref: String?, path: String?, cursor: String?) async throws -> ForgePage<ForgeCommit>
+    /// Read a commit and its diff.
+    func commit(in repo: ForgeRepo, sha: String) async throws -> ForgeCommitDetail
+
     /// Yields the current run detail and subsequent changes through completion.
     func watch(_ run: ForgeRun) -> AsyncThrowingStream<ForgeRunDetail, Error>
     /// Yields the current agent session and subsequent changes through completion.
@@ -350,6 +446,63 @@ public protocol Forge: Sendable {
 extension Forge {
     private func refuse<T>(_ what: String) throws -> T {
         throw ForgeError.server(status: 0, message: "This host can't \(what).")
+    }
+
+    public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {
+        try refuse("edit an issue")
+    }
+
+    public func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel] {
+        try refuse("replace an issue's labels")
+    }
+
+    public func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue {
+        try refuse("replace an issue's assignees")
+    }
+
+    public func labels(in repo: ForgeRepo) async throws -> [ForgeLabel] {
+        try refuse("list repository labels")
+    }
+
+    public func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws {
+        let _: Void = try refuse("add an issue reaction")
+    }
+
+    public func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws {
+        let _: Void = try refuse("remove an issue reaction")
+    }
+
+    public func tree(in repo: ForgeRepo, ref: String?, path: String) async throws -> [ForgeTreeEntry] {
+        try refuse("list repository files")
+    }
+
+    public func file(in repo: ForgeRepo, ref: String?, path: String, maxBytes: Int) async throws -> ForgeFileContent {
+        try refuse("read repository files")
+    }
+
+    /// Read a file with the default 1 MiB limit.
+    public func file(in repo: ForgeRepo, ref: String? = nil, path: String) async throws -> ForgeFileContent {
+        try await file(in: repo, ref: ref, path: path, maxBytes: ForgeFileContent.defaultMaxBytes)
+    }
+
+    public func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent? {
+        try refuse("read repository READMEs")
+    }
+
+    public func branches(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeBranch> {
+        try refuse("list branches")
+    }
+
+    public func tags(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeTag> {
+        try refuse("list tags")
+    }
+
+    public func commits(in repo: ForgeRepo, ref: String?, path: String?, cursor: String?) async throws -> ForgePage<ForgeCommit> {
+        try refuse("list commits")
+    }
+
+    public func commit(in repo: ForgeRepo, sha: String) async throws -> ForgeCommitDetail {
+        try refuse("read commits")
     }
 
     public func comments(on pull: ForgePullRequest) async throws -> [ForgeComment] {
@@ -419,7 +572,41 @@ extension Forge {
         let _: Void = try refuse("update a pull request's branch")
     }
 
+    public func branchStatus(in repo: ForgeRepo, branch: String?) async throws -> ForgeBranchStatus {
+        try refuse("show repository branch status")
+    }
+
+    public func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String?,
+                             expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult {
+        try refuse("rebase a branch")
+    }
+
+    public func testSnapshot(in repo: ForgeRepo, baseSHA: String, changes: [ForgeSnapshotChange],
+                             message: String?, workspace: String?) async throws -> ForgeRun? {
+        try refuse("test a working-tree snapshot")
+    }
+
+    public func batch(_ paths: [String]) async throws -> [ForgeBatchResponse] {
+        try refuse("batch API reads")
+    }
+
     public func markReady(_ pull: ForgePullRequest) async throws {
         let _: Void = try refuse("mark a pull request ready")
+    }
+
+    public func notifications(unreadOnly: Bool, cursor: String?) async throws -> ForgePage<ForgeNotification> {
+        try refuse("list notifications")
+    }
+
+    public func markRead(_ id: String) async throws {
+        let _: Void = try refuse("mark a notification as read")
+    }
+
+    public func markAllRead() async throws {
+        let _: Void = try refuse("mark all notifications as read")
+    }
+
+    public func setWatching(_ watching: Bool, repo: ForgeRepo) async throws {
+        let _: Void = try refuse("watch repositories")
     }
 }
