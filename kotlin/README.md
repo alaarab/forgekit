@@ -1,11 +1,12 @@
 # ForgeKit for Kotlin
 
-The Kotlin module comes in Phase 3. Until then this directory is a placeholder
-so the shared-package layout is visible from the start.
+The Kotlin fixture tests read the same root [Fixtures](../Fixtures/README.md)
+as Swift and gitboy CI. They check Kotlin deserialization against the shared
+expected user and runner/computer models. The Android client is planned for
+Phase 3.
 
-ForgeKit's Swift package is the source of truth for the forge contract: the
-models, the `Forge` operations, and the GitHub/gitboy behavior. The Phase 3
-Kotlin module will mirror that contract for Android rather than invent a second
-one.
+Run the fixture tests with JDK 21 and Gradle 9.3:
 
-Nothing here is built or published yet.
+```sh
+gradle -p kotlin test
+```

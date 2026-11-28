@@ -1,3 +1,6 @@
 .build/
 .scratch/
+/kotlin/.gradle/
+/kotlin/.kotlin/
+/kotlin/build/
 .DS_Store
