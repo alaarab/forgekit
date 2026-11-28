@@ -177,6 +177,9 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Mark a draft pull request ready for review.
     public static let markReady     = ForgeCapabilities(rawValue: 1 << 17)
 
+    /// List notifications, mark them read, and watch repositories.
+    public static let notifications = ForgeCapabilities(rawValue: 1 << 18)
+
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
@@ -188,7 +191,7 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
         .pullRequests, .cancelJob, .playJob, .accountRunners,
         .pullComments, .pullDiffs, .agentSessions,
-        .startRuns, .autoMerge, .updateBranch, .markReady,
+        .startRuns, .autoMerge, .updateBranch, .markReady, .notifications,
     ]
 }
 
@@ -335,6 +338,15 @@ public protocol Forge: Sendable {
     func updateBranch(of pull: ForgePullRequest, expectedHeadSHA: String) async throws
     /// Mark a draft ready for review.
     func markReady(_ pull: ForgePullRequest) async throws
+
+    /// One inbox page with unread items first, preserving host order within each group.
+    func notifications(unreadOnly: Bool, cursor: String?) async throws -> ForgePage<ForgeNotification>
+    /// Mark the notification with this host's inbox ID as read.
+    func markRead(_ id: String) async throws
+    /// Ask the host to mark all notifications as read.
+    func markAllRead() async throws
+    /// Start or stop watching a repository for notifications.
+    func setWatching(_ watching: Bool, repo: ForgeRepo) async throws
 }
 
 extension Forge {
@@ -399,5 +411,21 @@ extension Forge {
 
     public func markReady(_ pull: ForgePullRequest) async throws {
         let _: Void = try refuse("mark a pull request ready")
+    }
+
+    public func notifications(unreadOnly: Bool, cursor: String?) async throws -> ForgePage<ForgeNotification> {
+        try refuse("list notifications")
+    }
+
+    public func markRead(_ id: String) async throws {
+        let _: Void = try refuse("mark a notification as read")
+    }
+
+    public func markAllRead() async throws {
+        let _: Void = try refuse("mark all notifications as read")
+    }
+
+    public func setWatching(_ watching: Bool, repo: ForgeRepo) async throws {
+        let _: Void = try refuse("watch repositories")
     }
 }
