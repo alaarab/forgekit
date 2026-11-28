@@ -218,7 +218,16 @@ private extension ForgeHost {
     init?(credentialID: String) {
         let parts = credentialID.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, let kind = ForgeKind(rawValue: String(parts[0])) else { return nil }
-        self.init(kind: kind, domain: String(parts[1]))
+        let domain = String(parts[1])
+        guard !domain.isEmpty else { return nil }
+        if kind == .gitboy, domain.hasPrefix("http://") {
+            guard let host = try? ForgeHost.gitboy(domain: domain, allowInsecureLocalHTTP: true) else {
+                return nil
+            }
+            self = host
+        } else {
+            self.init(kind: kind, domain: domain)
+        }
     }
 }
 
