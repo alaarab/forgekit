@@ -6,7 +6,8 @@ two hosts, so one set of screens works against either:
 - **GitHub**, through a small `GitHubTransport` (ForgeKit ships
   `GitHubHTTPTransport`, a URLSession implementation with bearer auth and
   origin-pinned redirects).
-- **gitboy**, through `GitboyClient`, including device-flow sign-in.
+- **gitboy**, through `GitboyClient`, including device-flow sign-in, IPv6
+  addresses, and opt-in HTTP for local hosts.
 
 What it covers on both hosts: the signed-in user, repositories, issues, pull
 requests (detail, reviews, checks, merge, merge when green, update branch,
@@ -32,6 +33,19 @@ for tests.
   Phren passes its own name, scopes and Keychain service; see below.
 
 ## Using it from your own app
+
+gitboy hosts use HTTPS by default. Put IPv6 literals in brackets and add a
+port when needed. For a trusted local instance, explicitly opt in to HTTP.
+
+```swift
+let host = try ForgeHost.gitboy(domain: "[fd00::1]:8443")
+let localHost = try ForgeHost.gitboy(domain: "http://gitboy.local:8080",
+                                   allowInsecureLocalHTTP: true)
+```
+
+The HTTP option accepts loopback, private and link-local addresses, `.local`
+names, and single-label names. The server's configured external URL must match
+the chosen scheme, host, and port for device-flow approval.
 
 The defaults are Phren for iPhone's, because its saved credentials must keep
 loading. Another app says who it is:
