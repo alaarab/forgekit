@@ -65,17 +65,7 @@ final class ForgeAutomationTests: XCTestCase {
 
 extension ForgeAutomationTests {
     func testGitboyListsItsOwnPipelineThenTheWorkflowsThatCanBeStarted() async throws {
-        StubURLProtocol.stub("ci/workflows", status: 200, body: """
-        [{"path":".github/workflows/release.yml","name":"Release","dispatch":true,
-          "inputs":{"version":{"description":"Version to tag","required":true},
-                    "dry_run":{"type":"boolean","default":false},
-                    "channel":{"type":"choice","options":["stable","preview"],"default":"stable"},
-                    "bare":null},
-          "errors":[]},
-         {"path":".github/workflows/ci.yml","name":"CI","dispatch":false,"inputs":{},"errors":[]},
-         {"path":".github/workflows/broken.yml","name":"broken.yml","dispatch":false,"inputs":{},
-          "errors":[{"path":".github/workflows/broken.yml","message":"Workflow could not be read"}]}]
-        """)
+        try Fixture.stub("gitboy/workflows")
 
         let workflows = try await makeGitboy().workflows(in: repo(.testGitboy), ref: "release/1.2")
 
@@ -98,10 +88,7 @@ extension ForgeAutomationTests {
     }
 
     func testGitboyStartsAWorkflowWithItsInputs() async throws {
-        StubURLProtocol.stub("repos/octo/app/pipelines", status: 201, body: """
-        {"iid":42,"sha":"abc","ref":"refs/heads/main","status":"queued","source":"manual",
-         "html_url":"https://gitboy.example.com/octo/app/pipelines/42"}
-        """)
+        try Fixture.stub("gitboy/pipeline-start")
         let workflow = ForgeWorkflow(repo: repo(.testGitboy), workflowID: ".github/workflows/release.yml",
                                      name: "Release", path: ".github/workflows/release.yml", inputs: [])
 
@@ -137,9 +124,8 @@ extension ForgeAutomationTests {
         XCTAssertEqual(body["variables"] as? [String: String], ["DEPLOY_ENV": "staging"])
     }
 
-    func testGitboyStartWithNothingToRunSaysWhy() async {
-        StubURLProtocol.stub("repos/octo/app/pipelines", status: 400,
-                             body: #"{"error":"No matching CI workflow exists at this ref or CI is disabled"}"#)
+    func testGitboyStartWithNothingToRunSaysWhy() async throws {
+        try Fixture.stub("gitboy/error-pipeline-start")
         let own = ForgeWorkflow(repo: repo(.testGitboy), workflowID: "", name: "Pipeline",
                                 path: nil, inputs: [])
         let gitboy = makeGitboy()
@@ -149,12 +135,7 @@ extension ForgeAutomationTests {
     }
 
     func testGitHubListsTheWorkflowsThatAreNotDisabled() async throws {
-        StubURLProtocol.stub("repos/octo/app/actions/workflows", status: 200, body: """
-        {"total_count":3,"workflows":[
-          {"id":11,"name":"Release","path":".github/workflows/release.yml","state":"active"},
-          {"id":12,"name":"Old","path":".github/workflows/old.yml","state":"disabled_manually"},
-          {"id":10,"name":"CI","path":".github/workflows/ci.yml","state":"active"}]}
-        """)
+        try Fixture.stub("github/workflows")
 
         let workflows = try await makeGitHub().workflows(in: repo(.github), ref: nil)
 
@@ -259,13 +240,9 @@ extension ForgeAutomationTests {
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
     }
 
-    func testGitboyHeadThatMovedIsWordedForTheScreen() async {
-        StubURLProtocol.stub("pulls/7/auto-merge", status: 409, body: """
-        {"error":"Pull request head changed; inspect the current source before merging"}
-        """)
-        StubURLProtocol.stub("pulls/7/update-branch", status: 409, body: """
-        {"error":"Pull request head changed; inspect the current source before updating it"}
-        """)
+    func testGitboyHeadThatMovedIsWordedForTheScreen() async throws {
+        try Fixture.stub("gitboy/error-auto-merge-head")
+        try Fixture.stub("gitboy/error-update-branch-head")
         let gitboy = makeGitboy()
 
         let queued = await forgeError {
@@ -281,8 +258,8 @@ extension ForgeAutomationTests {
     }
 
     /// Any other 409 keeps the server's own sentence: it names the fix.
-    func testGitboyClosedPullRequestKeepsTheServersSentence() async {
-        StubURLProtocol.stub("pulls/7/ready", status: 409, body: #"{"error":"Pull request is closed"}"#)
+    func testGitboyClosedPullRequestKeepsTheServersSentence() async throws {
+        try Fixture.stub("gitboy/error-ready-closed")
         let gitboy = makeGitboy()
         let error = await forgeError { try await gitboy.markReady(self.pull(.testGitboy)) }
         XCTAssertEqual(error, .conflict("Pull request is closed"))

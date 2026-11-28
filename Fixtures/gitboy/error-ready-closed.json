@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pulls/7/ready"
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "error": "Pull request is closed"
+    }
+  },
+  "expected": {
+    "kind": "conflict",
+    "message": "Pull request is closed"
+  },
+  "required": [
+    "$.error"
+  ],
+  "match": [
+    "$.error"
+  ]
+}

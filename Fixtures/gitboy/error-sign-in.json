@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/user"
+  },
+  "response": {
+    "status": 401,
+    "body": {
+      "error": "Sign in required"
+    }
+  },
+  "expected": {
+    "kind": "unauthorized",
+    "message": "Sign in required"
+  },
+  "required": [
+    "$.error"
+  ],
+  "live": false,
+  "match": [
+    "$.error"
+  ]
+}

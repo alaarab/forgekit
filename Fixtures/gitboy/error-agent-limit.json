@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/issues/12/agent-sessions"
+  },
+  "response": {
+    "status": 429,
+    "body": {
+      "error": "You already have 3 active agent sessions"
+    }
+  },
+  "expected": {
+    "kind": "conflict",
+    "message": "You already have 3 active agent sessions"
+  },
+  "required": [
+    "$.error"
+  ],
+  "match": [
+    "$.error"
+  ]
+}

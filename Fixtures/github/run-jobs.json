@@ -1,0 +1,70 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/actions/runs/77/jobs"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "total_count": 3,
+      "jobs": [
+        {
+          "id": 902,
+          "run_attempt": 1,
+          "name": "test",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-11-03T09:01:00Z",
+          "completed_at": "2026-11-03T09:02:00Z",
+          "runner_name": "ubuntu-latest",
+          "html_url": "https://github.com/octo/app/actions/runs/77/job/902"
+        },
+        {
+          "id": 901,
+          "run_attempt": 1,
+          "name": "test",
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-11-03T09:00:00Z",
+          "completed_at": "2026-11-03T09:00:30Z",
+          "runner_name": "ubuntu-latest",
+          "html_url": "https://github.com/octo/app/actions/runs/77/job/901"
+        },
+        {
+          "id": 903,
+          "run_attempt": 1,
+          "name": "build",
+          "status": "completed",
+          "conclusion": "failure",
+          "html_url": "https://github.com/octo/app/actions/runs/77/job/903"
+        }
+      ]
+    }
+  },
+  "expected": [
+    {
+      "jobID": "903",
+      "name": "build",
+      "status": "failed"
+    },
+    {
+      "jobID": "901",
+      "name": "test",
+      "status": "failed"
+    },
+    {
+      "jobID": "902",
+      "name": "test",
+      "status": "success",
+      "runnerName": "ubuntu-latest"
+    }
+  ],
+  "required": [
+    "$.total_count",
+    "$.jobs[*].id",
+    "$.jobs[*].name",
+    "$.jobs[*].run_attempt",
+    "$.jobs[*].status",
+    "$.jobs[*].conclusion"
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/user/repos"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": 1,
+        "full_name": "octo/phren-core",
+        "name": "phren-core",
+        "owner": {
+          "login": "octo"
+        },
+        "private": false,
+        "default_branch": "main",
+        "pushed_at": "2026-11-03T10:00:00Z"
+      },
+      {
+        "id": 2,
+        "full_name": "octo/hidden-store",
+        "name": "hidden-store",
+        "owner": {
+          "login": "octo"
+        },
+        "private": true,
+        "default_branch": "main",
+        "pushed_at": "2026-11-03T10:00:00Z"
+      }
+    ]
+  },
+  "expected": {
+    "items": [
+      {
+        "name": "phren-core",
+        "owner": "octo",
+        "isPrivate": false
+      },
+      {
+        "name": "hidden-store",
+        "isPrivate": true
+      }
+    ]
+  },
+  "required": [
+    "$[*].name",
+    "$[*].owner.login",
+    "$[*].private",
+    "$[*].default_branch",
+    "$[*].pushed_at"
+  ]
+}

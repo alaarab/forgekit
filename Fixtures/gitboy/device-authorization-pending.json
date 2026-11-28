@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/auth/device/token"
+  },
+  "response": {
+    "status": 400,
+    "body": {
+      "error": "authorization_pending",
+      "error_description": "Waiting for approval in the browser"
+    }
+  },
+  "expected": {
+    "kind": "pending"
+  },
+  "required": [
+    "$.error",
+    "$.error_description"
+  ],
+  "match": [
+    "$.error",
+    "$.error_description"
+  ]
+}

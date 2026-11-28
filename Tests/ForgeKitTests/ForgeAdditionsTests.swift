@@ -155,11 +155,7 @@ extension ForgeAdditionsTests {
 
 extension ForgeAdditionsTests {
     func testGitboyPullCommentsLeaveOutEventRows() async throws {
-        StubURLProtocol.stub("issues/7/comments", status: 200, body: """
-        [{"id":"c1","body":"Looks good","author_username":"ada","created_at":"2026-11-03T08:00:00Z"},
-         {"id":"e1","body":"","author_username":"octo","kind":"closed","created_at":"2026-11-03T08:30:00Z"},
-         {"id":"c2","body":"Merging","author_username":"octo","kind":"comment","created_at":"2026-11-03T09:00:00Z"}]
-        """)
+        try Fixture.stub("gitboy/pull-comments")
 
         let comments = try await makeGitboy().comments(on: pull(.testGitboy))
 
@@ -171,9 +167,8 @@ extension ForgeAdditionsTests {
 
     /// An issue detail treats a refused comments read as "no comments". A
     /// caller that asked for the conversation is told why it has none.
-    func testGitboyPullCommentsRefusalIsThrown() async {
-        StubURLProtocol.stub("issues/7/comments", status: 403,
-                             body: #"{"error":"Token requires read:issue"}"#)
+    func testGitboyPullCommentsRefusalIsThrown() async throws {
+        try Fixture.stub("gitboy/error-issue-scope")
         let gitboy = makeGitboy()
         let error = await forgeError { _ = try await gitboy.comments(on: self.pull(.testGitboy)) }
         XCTAssertEqual(error, .missingScope("read:issue"))
@@ -205,18 +200,14 @@ extension ForgeAdditionsTests {
         XCTAssertEqual(comments.first?.author, "ada")
 
         StubURLProtocol.reset()
-        StubURLProtocol.stub("repos/octo/app/issues/7/comments", status: 201, body: """
-        {"id":102,"user":{"login":"octo"},"body":"Ship it","created_at":"2026-11-03T10:00:00Z"}
-        """)
+        try Fixture.stub("github/issue-comment-create")
         let posted = try await github.comment(on: pull(.github), body: "Ship it")
         XCTAssertEqual(posted.id, "102")
         XCTAssertEqual(StubURLProtocol.requests.last?.method, "POST")
     }
 
     func testGitboyDiffCarriesTheCommitItWasComputedAt() async throws {
-        StubURLProtocol.stub("pulls/7/diff", status: 200, body: """
-        {"diff":"diff --git a/a.txt b/a.txt\\n+hello\\n","head_sha":"abc123","merge_base":"def456"}
-        """)
+        try Fixture.stub("gitboy/pull-diff")
 
         let diff = try await makeGitboy().diff(of: pull(.testGitboy))
 
@@ -250,17 +241,6 @@ extension ForgeAdditionsTests {
 // MARK: - Agent sessions
 
 extension ForgeAdditionsTests {
-    private var sessionJSON: String {
-        """
-        {"id":"5f0c1d2e-0000-4000-8000-000000000001","issue_index":12,
-         "repository":{"id":"r1","full_name":"octo/app"},
-         "runner":{"id":"run-1","name":"mini"},"harness":"claude","status":"needs_you",
-         "branch":"agent/12-5f0c1d2e","requested_by":"u1","requested_by_username":"octo",
-         "pull_request":{"id":"p1","index":14,"url":"https://gitboy.example.com/octo/app/pulls/14"},
-         "error_code":null,"created_at":"2026-11-03T10:00:00.000Z","updated_at":"2026-11-03T10:05:00.000Z"}
-        """
-    }
-
     func testComputersAreTheUsersRunnersThatRunAgents() async throws {
         let now = ISO8601Dates.string(from: Date())
         StubURLProtocol.stub("user/runners", status: 200, body: """
@@ -305,7 +285,7 @@ extension ForgeAdditionsTests {
     }
 
     func testAgentSessionsOnAnIssueMapTheLifecycleRow() async throws {
-        StubURLProtocol.stub("issues/12/agent-sessions", status: 200, body: "[\(sessionJSON)]")
+        try Fixture.stub("gitboy/issue-agent-sessions")
 
         let sessions = try await makeGitboy().agentSessions(on: issue(.testGitboy))
 
@@ -343,7 +323,7 @@ extension ForgeAdditionsTests {
     }
 
     func testMyAgentSessionsReadTheAccountWideList() async throws {
-        StubURLProtocol.stub("user/agent-sessions", status: 200, body: "[\(sessionJSON)]")
+        try Fixture.stub("gitboy/agent-sessions")
 
         let sessions = try await makeGitboy().myAgentSessions()
 
@@ -361,7 +341,7 @@ extension ForgeAdditionsTests {
     }
 
     func testStartingASessionPostsTheComputerAndHarness() async throws {
-        StubURLProtocol.stub("issues/12/agent-sessions", status: 201, body: sessionJSON)
+        try Fixture.stub("gitboy/agent-session-start")
 
         let session = try await makeGitboy().startAgentSession(on: issue(.testGitboy),
                                                                computer: computer(), harness: "claude")
@@ -376,9 +356,8 @@ extension ForgeAdditionsTests {
 
     /// gitboy answers 429 when the requester already has as many sessions as
     /// may run at once. That is a state to fix, not a moment to wait out.
-    func testStartingPastTheSessionLimitIsAConflictInTheServersWords() async {
-        StubURLProtocol.stub("issues/12/agent-sessions", status: 429,
-                             body: #"{"error":"You already have 3 active agent sessions"}"#)
+    func testStartingPastTheSessionLimitIsAConflictInTheServersWords() async throws {
+        try Fixture.stub("gitboy/error-agent-limit")
         let gitboy = makeGitboy()
         let error = await forgeError {
             _ = try await gitboy.startAgentSession(on: self.issue(.testGitboy),
@@ -387,9 +366,8 @@ extension ForgeAdditionsTests {
         XCTAssertEqual(error, .conflict("You already have 3 active agent sessions"))
     }
 
-    func testStartingOnAnIssueThatAlreadyHasASessionIsAConflict() async {
-        StubURLProtocol.stub("issues/12/agent-sessions", status: 409,
-                             body: #"{"error":"This issue already has an active agent session"}"#)
+    func testStartingOnAnIssueThatAlreadyHasASessionIsAConflict() async throws {
+        try Fixture.stub("gitboy/error-agent-active")
         let gitboy = makeGitboy()
         let error = await forgeError {
             _ = try await gitboy.startAgentSession(on: self.issue(.testGitboy),
@@ -399,11 +377,9 @@ extension ForgeAdditionsTests {
     }
 
     func testCancelPostsToTheSessionsOwnIssueRoute() async throws {
-        let canceled = sessionJSON.replacingOccurrences(of: "needs_you", with: "canceled")
-        StubURLProtocol.stub("agent-sessions/5f0c1d2e-0000-4000-8000-000000000001/cancel",
-                             status: 200, body: canceled)
+        try Fixture.stub("gitboy/agent-session-cancel")
         let gitboy = makeGitboy()
-        StubURLProtocol.stub("issues/12/agent-sessions", status: 200, body: "[\(sessionJSON)]")
+        try Fixture.stub("gitboy/issue-agent-sessions")
         let listed = try await gitboy.agentSessions(on: issue(.testGitboy))
         let session = try XCTUnwrap(listed.first)
 
@@ -435,11 +411,7 @@ extension ForgeAdditionsTests {
 extension ForgeAdditionsTests {
     func testTokenInfoFindsTheTokenByItsLastEightCharacters() async throws {
         // The client signs with "test-token": its last eight are "st-token".
-        StubURLProtocol.stub("user/tokens", status: 200, body: """
-        [{"id":"t1","name":"laptop","last_eight":"zzzzzzzz","scopes":["read:repo"],"expires_at":null},
-         {"id":"t2","name":"phone","last_eight":"st-token","scopes":["read:user","read:repo","write:repo"],
-          "expires_at":"2027-02-01T00:00:00.000Z"}]
-        """)
+        try Fixture.stub("gitboy/tokens")
 
         let info = try await makeGitboy().tokenInfo()
 

@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/issues/5/comments"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": 101,
+        "user": {
+          "login": "ada"
+        },
+        "body": "Same here",
+        "created_at": "2026-11-02T10:00:00Z"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "id": "101",
+      "author": "ada",
+      "body": "Same here"
+    }
+  ],
+  "required": [
+    "$[*].id",
+    "$[*].user.login",
+    "$[*].body",
+    "$[*].created_at"
+  ]
+}

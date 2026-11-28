@@ -228,6 +228,17 @@ swift run --package-path Examples/ForgeUIDemo ReviewDemo
 swift run --package-path Examples/ForgeUIDemo BuildDemo
 ```
 
+## Contract fixtures
+
+[Fixtures](Fixtures/README.md) records the JSON responses ForgeKit decodes and
+the model fields clients depend on. Swift tests replay them through ForgeKit,
+and the Kotlin fixture tests read the same files.
+
+Run `node scripts/check-contract.mjs --self-test` with Node 20 or newer. gitboy
+CI can check responses from a seeded instance with `--base-url` or from saved
+answers with `--offline`. The checker compares required paths and JSON types
+and reports which fields or matched error messages changed.
+
 ## Demo mode and UI tests
 
 Add `.product(name: "ForgeKitTesting", package: "forgekit")` to your app's

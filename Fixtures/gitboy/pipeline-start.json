@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pipelines"
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "iid": 42,
+      "sha": "abc",
+      "ref": "refs/heads/main",
+      "status": "queued",
+      "source": "manual",
+      "html_url": "https://gitboy.example.com/octo/app/pipelines/42"
+    }
+  },
+  "expected": {
+    "runID": "42",
+    "status": "queued",
+    "branch": "main"
+  },
+  "required": [
+    "$.iid",
+    "$.sha",
+    "$.ref",
+    "$.status",
+    "$.source",
+    "$.html_url"
+  ]
+}

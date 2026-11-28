@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pulls/7/diff"
+  },
+  "response": {
+    "status": 413,
+    "body": {
+      "error": "Pull request diff exceeds 8 MiB"
+    }
+  },
+  "expected": {
+    "kind": "server",
+    "status": 413,
+    "message": "Pull request diff exceeds 8 MiB"
+  },
+  "required": [
+    "$.error"
+  ],
+  "live": false,
+  "match": [
+    "$.error"
+  ]
+}

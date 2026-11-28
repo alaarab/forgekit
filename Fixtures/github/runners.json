@@ -1,0 +1,77 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/actions/runners"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "total_count": 2,
+      "runners": [
+        {
+          "id": 7,
+          "name": "mac-mini",
+          "os": "macOS",
+          "status": "online",
+          "busy": true,
+          "labels": [
+            {
+              "id": 1,
+              "name": "self-hosted",
+              "type": "read-only"
+            },
+            {
+              "id": 2,
+              "name": "macOS",
+              "type": "read-only"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "name": "old-box",
+          "os": "Linux",
+          "status": "offline",
+          "busy": false,
+          "labels": [
+            {
+              "id": 3,
+              "name": "linux",
+              "type": "read-only"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expected": [
+    {
+      "runnerID": "7",
+      "name": "mac-mini",
+      "labels": [
+        "self-hosted",
+        "macOS"
+      ],
+      "isOnline": true,
+      "isBusy": true
+    },
+    {
+      "runnerID": "8",
+      "name": "old-box",
+      "labels": [
+        "linux"
+      ],
+      "isOnline": false,
+      "isBusy": false
+    }
+  ],
+  "required": [
+    "$.total_count",
+    "$.runners[*].id",
+    "$.runners[*].name",
+    "$.runners[*].labels[*].name",
+    "$.runners[*].os",
+    "$.runners[*].status",
+    "$.runners[*].busy"
+  ]
+}

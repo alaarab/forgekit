@@ -1,0 +1,74 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/issues/12"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "index": 12,
+      "title": "Crash on launch",
+      "body": "Steps to reproduce: open the app.",
+      "state": "open",
+      "author_username": "octo",
+      "labels": [
+        {
+          "name": "bug",
+          "color": "#d73a4a"
+        }
+      ],
+      "assignees": [
+        {
+          "username": "ada"
+        }
+      ],
+      "updated_at": "2026-11-03T10:00:00Z",
+      "comments": [
+        {
+          "id": "c1",
+          "body": "Same here",
+          "author_username": "ada",
+          "created_at": "2026-11-02T10:00:00Z",
+          "kind": "comment"
+        },
+        {
+          "id": "e1",
+          "body": null,
+          "author_username": "octo",
+          "created_at": "2026-11-02T11:00:00Z",
+          "kind": "event"
+        },
+        {
+          "id": "c2",
+          "body": "Fixed in 1.2",
+          "author_username": "octo",
+          "created_at": "2026-11-03T09:00:00Z",
+          "kind": "comment"
+        }
+      ],
+      "earlier_comments": 0
+    }
+  },
+  "expected": {
+    "issue": {
+      "number": 12,
+      "title": "Crash on launch",
+      "comments": 2,
+      "assignees": [
+        "ada"
+      ]
+    },
+    "body": "Steps to reproduce: open the app."
+  },
+  "required": [
+    "$.index",
+    "$.title",
+    "$.state",
+    "$.author_username",
+    "$.labels",
+    "$.assignees",
+    "$.updated_at",
+    "$.body",
+    "$.comments"
+  ]
+}

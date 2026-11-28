@@ -1,0 +1,115 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/user/runners"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": "run-1",
+        "name": "mini",
+        "labels": [
+          "macos",
+          "xcode"
+        ],
+        "status": "online",
+        "last_seen_at": "2026-11-03T11:59:30Z",
+        "version": "1.2.0",
+        "capacity": 4,
+        "host": "mini.local",
+        "ephemeral": false,
+        "busy": true,
+        "agent_harnesses": [
+          "claude",
+          "codex"
+        ],
+        "capabilities": {
+          "agent_v1": true
+        },
+        "current_jobs": [
+          {
+            "id": "j1",
+            "name": "test",
+            "status": "running",
+            "started_at": "2026-11-03T11:59:00Z",
+            "pipeline_iid": 42,
+            "repository": "octo/app",
+            "html_url": "https://gitboy.example.com/octo/app/pipelines/42?job=j1",
+            "resources": [],
+            "lane": null
+          }
+        ],
+        "uuid": "00000000-0000-4000-8000-000000000009",
+        "scope": "org",
+        "scope_id": "00000000-0000-4000-8000-000000000001",
+        "host_reported_at": null,
+        "load": null,
+        "load_reported_at": null,
+        "load_score": null,
+        "hold_reason": null,
+        "jobs_running": 1,
+        "resources": {
+          "macos": 1,
+          "xcode": 1
+        },
+        "resources_held": {},
+        "placement_score": 0
+      }
+    ]
+  },
+  "expected": {
+    "runners": [
+      {
+        "runnerID": "run-1",
+        "name": "mini",
+        "labels": [
+          "macos",
+          "xcode"
+        ],
+        "capacity": 4,
+        "isBusy": true,
+        "currentJobs": [
+          {
+            "jobID": "j1",
+            "name": "test",
+            "repository": "octo/app",
+            "runNumber": 42
+          }
+        ]
+      }
+    ],
+    "computers": [
+      {
+        "runner": {
+          "runnerID": "run-1"
+        },
+        "harnesses": [
+          "claude",
+          "codex"
+        ]
+      }
+    ]
+  },
+  "required": [
+    "$[*].id",
+    "$[*].name",
+    "$[*].labels",
+    "$[*].status",
+    "$[*].last_seen_at",
+    "$[*].version",
+    "$[*].capacity",
+    "$[*].host",
+    "$[*].ephemeral",
+    "$[*].busy",
+    "$[*].agent_harnesses",
+    "$[*].capabilities",
+    "$[*].current_jobs"
+  ],
+  "nullable": [
+    "$[*].last_seen_at",
+    "$[*].version",
+    "$[*].capacity",
+    "$[*].host"
+  ]
+}
