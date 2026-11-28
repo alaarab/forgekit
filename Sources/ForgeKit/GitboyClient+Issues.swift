@@ -5,7 +5,7 @@ import Foundation
 /// gitboy issue links: the web page an older server leaves out of its answer.
 enum GitboyIssueURLs {
     static func issue(host: ForgeHost, owner: String, name: String, number: Int) -> URL {
-        URL(string: "https://\(host.domain)/\(segment(owner))/\(segment(name))/issues/\(number)") ?? host.webBase
+        URL(string: "\(host.scheme)://\(host.domain)/\(segment(owner))/\(segment(name))/issues/\(number)") ?? host.webBase
     }
 
     private static func segment(_ value: String) -> String {

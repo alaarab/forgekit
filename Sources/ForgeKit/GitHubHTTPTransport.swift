@@ -119,7 +119,7 @@ public actor GitHubHTTPTransport: GitHubTransport {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
-        let (data, response) = try await session.data(for: req, delegate: GitHubRedirectPolicy.shared)
+        let (data, response) = try await session.forgeData(for: req, delegate: GitHubRedirectPolicy.shared)
         guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
 
         if http.statusCode == 403 || http.statusCode == 429,

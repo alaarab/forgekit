@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- gitboy hosts accept bracketed IPv6 addresses with an optional port.
+- Apps can opt in to plain HTTP for local gitboy hosts. Requests and device
+  approval links stay on the configured origin, and saved HTTPS accounts keep
+  their existing IDs.
+
 ## 0.3.4
 
 ### Added

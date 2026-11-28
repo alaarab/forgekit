@@ -193,6 +193,9 @@ public struct ForgeKeychainCredentialStore: ForgeCredentialStoring {
         let kind = String(id[id.startIndex..<separator])
         let domain = String(id[id.index(after: separator)...])
         guard let forgeKind = ForgeKind(rawValue: kind), !domain.isEmpty else { return nil }
+        if forgeKind == .gitboy, domain.hasPrefix("http://") {
+            return try? ForgeHost.gitboy(domain: domain, allowInsecureLocalHTTP: true)
+        }
         return ForgeHost(kind: forgeKind, domain: domain)
     }
 }
