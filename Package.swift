@@ -9,12 +9,14 @@ let package = Package(
     ],
     products: [
         .library(name: "ForgeKit", targets: ["ForgeKit"]),
+        .library(name: "ForgeKitTesting", targets: ["ForgeKitTesting"]),
     ],
     targets: [
         .target(name: "ForgeKit"),
+        .target(name: "ForgeKitTesting", dependencies: ["ForgeKit"]),
         .testTarget(
             name: "ForgeKitTests",
-            dependencies: ["ForgeKit"]
+            dependencies: ["ForgeKit", "ForgeKitTesting"]
         ),
     ]
 )
