@@ -13,7 +13,8 @@ Both hosts support the signed-in user, repositories, and issues, including
 editing the title and body, replacing labels and assignees, listing repository
 labels, and adding or removing reactions. Both also support pull requests
 (detail, reviews, checks, merge, merge when green, update branch, conversation,
-diff), CI runs, jobs and logs, starting a run, runners, and
+diff), directory trees, file previews, READMEs, branches, tags, commit history
+and diffs, CI runs, jobs and logs, starting a run, runners, and
 notifications (paged inbox, mark one or all as read, watch or unwatch a
 repository).
 gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
@@ -33,6 +34,7 @@ The public `ForgeCapabilities.rawValue` uses these bit positions:
 | `.canBatchReads` | 21 |
 | `.issueTriage` | 22 |
 | `.notifications` | 23 |
+| `.codeBrowsing` | 24 |
 
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
@@ -41,6 +43,27 @@ It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 ForgeKit depends on Foundation only. On Apple platforms it uses Security for
 the credential Keychain. An in-memory credential store is available on every
 platform.
+
+## Browsing code
+
+Check `forge.capabilities.contains(.codeBrowsing)` before offering code browsing.
+An empty tree path lists the root, and a nil ref uses the default branch.
+Pass `ForgePage.next` back as the cursor to continue listing branches, tags
+or commits. Commit history can be filtered by path. GitHub limits directory
+listings to 1,000 entries.
+
+`file(in:ref:path:)` reads a preview of up to 1 MiB. Pass `maxBytes` to
+choose another limit. The result contains the bytes, the full size when known,
+and a truncation flag. `text` is available for UTF-8 previews. Binary
+detection covers the bytes read. gitboy file previews use its media route,
+which can serve linked Git LFS objects. Host file size limits still apply.
+
+`readme(in:ref:)` returns nil when the host responds with a 404. Other errors
+are thrown. A commit detail's diff can be nil when the host omits a large diff.
+
+gitboy tokens need `read:repo` and fine-grained GitHub tokens need repository
+Contents read permission. Apps with a custom GitHub transport can implement
+`GitHubCodeTransport` to enable code browsing.
 
 ## Who uses it
 
@@ -134,7 +157,7 @@ app's code-signing entitlements to determine access.
 Use `ForgeInMemoryCredentialStore()` for storage that lasts only as long as
 the store is retained.
 
-For GitHub requests ForgeKit does not make (file contents, refs), extend
+For additional GitHub requests, extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
 redirect and throttling rules exist once.
 

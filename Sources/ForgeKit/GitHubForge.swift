@@ -35,6 +35,9 @@ public struct GitHubForge: Forge {
         if !(client is any GitHubNotificationTransport) {
             capabilities.remove(.notifications)
         }
+        if !(client is any GitHubCodeTransport) {
+            capabilities.remove(.codeBrowsing)
+        }
         self.capabilities = capabilities
     }
 

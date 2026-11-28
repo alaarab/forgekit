@@ -77,27 +77,7 @@ struct GitboyTransport: Sendable {
               bearer: String?,
               validate: Bool = true,
               limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
-        // Not appendingPathComponent: query strings would be percent-encoded.
-        guard let base = URL(string: path, relativeTo: host.apiBase)?.absoluteURL,
-              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            throw ForgeError.invalidResponse
-        }
-        if !query.isEmpty { components.queryItems = query }
-        guard let url = components.url, GitboyRedirectPolicy.allows(url, host: host) else {
-            throw ForgeError.invalidResponse
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let bearer {
-            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
-        }
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-
+        let request = try makeRequest(path, method: method, query: query, body: body, bearer: bearer)
         let data: Data
         let response: URLResponse
         if let limit {
@@ -117,6 +97,47 @@ struct GitboyTransport: Sendable {
             throw Self.error(status: http.statusCode, headers: http, data: data)
         }
         return (data, http)
+    }
+
+    func sendBounded(_ path: String, query: [URLQueryItem], bearer: String,
+                     limit: Int) async throws -> ForgeBoundedResponse {
+        let request = try makeRequest(path, method: "GET", query: query, body: nil, bearer: bearer)
+        let response = try await session.forgeBoundedResponse(for: request, limit: limit, redirects: redirects)
+        guard (200..<300).contains(response.http.statusCode) else {
+            throw Self.error(status: response.http.statusCode, headers: response.http, data: response.data)
+        }
+        return response
+    }
+
+    private func makeRequest(_ path: String, method: String, query: [URLQueryItem],
+                             body: Data?, bearer: String?) throws -> URLRequest {
+        // Not appendingPathComponent: query strings would be percent-encoded.
+        guard let base = URL(string: path, relativeTo: host.apiBase)?.absoluteURL,
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw ForgeError.invalidResponse
+        }
+        if !query.isEmpty {
+            components.queryItems = query
+            // URLComponents leaves plus signs literal, but the server decodes them as spaces.
+            components.percentEncodedQuery = components.percentEncodedQuery?
+                .replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let url = components.url, GitboyRedirectPolicy.allows(url, host: host) else {
+            throw ForgeError.invalidResponse
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let bearer {
+            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+
+        return request
     }
 
     /// gitboy error bodies are `{"error": "message", "details": …}`. The 403

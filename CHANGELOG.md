@@ -25,6 +25,10 @@
 - gitboy's device-flow defaults still match Phren for iPhone's shipped scopes.
   Apps opt in to `write:user` to mark notifications as read or change watches.
   GitHub notifications use the classic `notifications` or `repo` scope.
+- Browse directory trees, bounded file previews, READMEs, branches, tags and
+  commits with diffs on GitHub and gitboy.
+- `ForgeCapabilities.codeBrowsing` lets apps show browsing on supported
+  transports.
 
 ### Upgrading
 
