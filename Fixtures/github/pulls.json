@@ -1,0 +1,56 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/pulls"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "number": 12,
+        "title": "Add pulls",
+        "body": "Hello from GitHub",
+        "user": {
+          "login": "octo"
+        },
+        "state": "open",
+        "draft": false,
+        "head": {
+          "ref": "pulls",
+          "sha": "head-sha"
+        },
+        "base": {
+          "ref": "main"
+        },
+        "updated_at": "2026-11-03T10:00:00Z",
+        "html_url": "https://github.com/octo/app/pull/12",
+        "merged_at": null,
+        "mergeable": false,
+        "mergeable_state": "dirty",
+        "commits": 3,
+        "additions": 10,
+        "deletions": 2,
+        "changed_files": 4,
+        "comments": 3,
+        "review_comments": 2
+      }
+    ]
+  },
+  "expected": {
+    "items": [
+      {
+        "number": 12,
+        "title": "Add pulls",
+        "headBranch": "pulls",
+        "baseBranch": "main"
+      }
+    ]
+  },
+  "required": [
+    "$[*].number",
+    "$[*].title",
+    "$[*].head.ref",
+    "$[*].base.ref",
+    "$[*].state"
+  ]
+}

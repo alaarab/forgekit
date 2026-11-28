@@ -135,34 +135,8 @@ extension ForgeRunsTests {
 // MARK: - Run detail
 
 extension ForgeRunsTests {
-    private var detailJSON: String {
-        """
-        {"iid":7,"sha":"sha-7","ref":"refs/heads/main","status":"failed","source":"push",
-         "author_username":"octo","workflow_path":".github/workflows/ci.yml",
-         "created_at":"2026-11-03T10:00:00Z","finished_at":"2026-11-03T10:09:00Z",
-         "html_url":"https://gitboy.example.com/octo/app/pipelines/7",
-         "stages":["build","test","deploy"],
-         "jobs":[
-           {"id":"j-deploy","name":"deploy","stage":"deploy","status":"skipped","attempt":1,
-            "allow_failure":false,"started_at":null,"finished_at":null,"runner_name":null},
-           {"id":"j-lint","name":"lint","stage":"test","status":"success","attempt":1,
-            "allow_failure":true,"started_at":"2026-11-03T10:02:00Z",
-            "finished_at":"2026-11-03T10:03:00Z","runner_name":"runner-1"},
-           {"id":"j-build-1","name":"build","stage":"build","status":"success","attempt":1,
-            "allow_failure":false,"started_at":"2026-11-03T10:00:30Z",
-            "finished_at":"2026-11-03T10:01:00Z","runner_name":"runner-1"},
-           {"id":"j-build-2","name":"build","stage":"build","status":"failed","attempt":2,
-            "allow_failure":false,"failure_reason":"script_failure",
-            "started_at":"2026-11-03T10:01:10Z","finished_at":"2026-11-03T10:02:00Z",
-            "runner_name":"runner-2"},
-           {"id":"j-audit","name":"audit","stage":"nightly","status":"waiting","attempt":1,
-            "allow_failure":true,"started_at":null,"finished_at":null}
-         ]}
-        """
-    }
-
     func testGitboyRunDetailKeepsTheNewestAttemptInStageOrder() async throws {
-        StubURLProtocol.stub("pipelines/7", status: 200, body: detailJSON)
+        try Fixture.stub("gitboy/pipeline")
 
         let detail = try await makeGitboy().run(in: gitboyRepo(), id: "7")
 

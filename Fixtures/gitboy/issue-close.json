@@ -1,0 +1,36 @@
+{
+  "request": {
+    "method": "PATCH",
+    "path": "/api/v1/repos/octo/app/issues/13"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "index": 13,
+      "title": "Crash on launch",
+      "state": "closed",
+      "author_username": "octo",
+      "labels": [],
+      "assignees": [],
+      "updated_at": "2026-11-03T12:00:00Z",
+      "body": "",
+      "comments": [],
+      "earlier_comments": 0
+    }
+  },
+  "expected": {
+    "number": 13,
+    "state": "closed"
+  },
+  "required": [
+    "$.index",
+    "$.title",
+    "$.state",
+    "$.author_username",
+    "$.labels",
+    "$.assignees",
+    "$.updated_at",
+    "$.body",
+    "$.comments"
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/search/issues"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "total_count": 1,
+      "incomplete_results": false,
+      "items": [
+        {
+          "number": 5,
+          "title": "Crash on launch",
+          "body": "Steps to reproduce.",
+          "user": {
+            "login": "octo"
+          },
+          "state": "open",
+          "labels": [
+            {
+              "name": "bug",
+              "color": "d73a4a"
+            }
+          ],
+          "assignees": [
+            {
+              "login": "ada"
+            }
+          ],
+          "comments": 2,
+          "updated_at": "2026-11-03T10:00:00Z",
+          "html_url": "https://github.com/octo/app/issues/5"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "items": [
+      {
+        "number": 5,
+        "title": "Crash on launch"
+      }
+    ]
+  },
+  "required": [
+    "$.items[*].number",
+    "$.items[*].title"
+  ]
+}

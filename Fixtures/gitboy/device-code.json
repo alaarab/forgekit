@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/auth/device/code"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "device_code": "device-1",
+      "user_code": "ABCD-1234",
+      "verification_uri": "https://gitboy.example.com/device",
+      "verification_uri_complete": "https://gitboy.example.com/device?code=ABCD-1234",
+      "expires_in": 600,
+      "interval": 5
+    }
+  },
+  "expected": {
+    "device_code": "device-1",
+    "user_code": "ABCD-1234",
+    "verification_uri": "https://gitboy.example.com/device",
+    "verification_uri_complete": "https://gitboy.example.com/device?code=ABCD-1234",
+    "expires_in": 600,
+    "interval": 5
+  },
+  "required": [
+    "$.device_code",
+    "$.user_code",
+    "$.verification_uri",
+    "$.verification_uri_complete",
+    "$.expires_in",
+    "$.interval"
+  ]
+}

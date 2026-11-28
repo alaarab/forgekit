@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/user"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "login": "octo",
+      "name": "Octo Cat",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1"
+    }
+  },
+  "expected": {
+    "login": "octo",
+    "displayName": "Octo Cat",
+    "avatarURL": "https://avatars.githubusercontent.com/u/1"
+  },
+  "required": [
+    "$.login",
+    "$.name",
+    "$.avatar_url"
+  ]
+}

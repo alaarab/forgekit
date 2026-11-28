@@ -1,0 +1,66 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pulls?paginated=true&state=open&limit=1"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "index": 9,
+          "title": "Next page",
+          "author_username": "octo",
+          "state": "open",
+          "merged_at": null,
+          "head_branch": "next",
+          "base_branch": "main",
+          "html_url": "https://gitboy.example.com/octo/app/pulls/9",
+          "draft": false,
+          "body": "",
+          "status": "mergeable",
+          "comment_count": 0,
+          "labels": [],
+          "assignees": [],
+          "head_repository": {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "owner_username": "octo",
+            "name": "app"
+          }
+        }
+      ],
+      "next_cursor": "9",
+      "counts": {
+        "open": 51,
+        "closed": 1
+      },
+      "total": 51
+    }
+  },
+  "expected": {
+    "items": [
+      {
+        "number": 9,
+        "title": "Next page",
+        "author": "octo",
+        "state": "open",
+        "headBranch": "next",
+        "baseBranch": "main"
+      }
+    ],
+    "next": "9"
+  },
+  "required": [
+    "$.items[*].index",
+    "$.items[*].title",
+    "$.items[*].author_username",
+    "$.items[*].state",
+    "$.items[*].head_branch",
+    "$.items[*].base_branch",
+    "$.items[*].merged_at",
+    "$.next_cursor"
+  ],
+  "nullable": [
+    "$.next_cursor"
+  ]
+}

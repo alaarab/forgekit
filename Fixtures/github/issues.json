@@ -1,0 +1,89 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/issues"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "number": 5,
+        "title": "Crash on launch",
+        "body": "Steps to reproduce.",
+        "user": {
+          "login": "octo"
+        },
+        "state": "open",
+        "labels": [
+          {
+            "name": "bug",
+            "color": "d73a4a"
+          }
+        ],
+        "assignees": [
+          {
+            "login": "ada"
+          }
+        ],
+        "comments": 2,
+        "updated_at": "2026-11-03T10:00:00Z",
+        "html_url": "https://github.com/octo/app/issues/5"
+      },
+      {
+        "number": 4,
+        "title": "Add pulls",
+        "body": "",
+        "user": {
+          "login": "octo"
+        },
+        "state": "open",
+        "labels": [
+          {
+            "name": "bug",
+            "color": "d73a4a"
+          }
+        ],
+        "assignees": [
+          {
+            "login": "ada"
+          }
+        ],
+        "comments": 0,
+        "updated_at": "2026-11-02T10:00:00Z",
+        "html_url": "https://github.com/octo/app/pull/4",
+        "pull_request": {
+          "url": "https://api.github.com/repos/octo/app/pulls/4"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "items": [
+      {
+        "number": 5,
+        "comments": 2,
+        "assignees": [
+          "ada"
+        ],
+        "labels": [
+          {
+            "name": "bug",
+            "colorHex": "d73a4a"
+          }
+        ]
+      }
+    ]
+  },
+  "required": [
+    "$[*].number",
+    "$[*].title",
+    "$[*].body",
+    "$[*].user.login",
+    "$[*].state",
+    "$[*].labels",
+    "$[*].assignees",
+    "$[*].comments",
+    "$[*].updated_at",
+    "$[*].html_url"
+  ]
+}

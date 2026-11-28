@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/issues?paginated=true&state=open&limit=50"
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "error": "Token requires read:issue"
+    }
+  },
+  "expected": {
+    "kind": "missingScope",
+    "scope": "read:issue"
+  },
+  "required": [
+    "$.error"
+  ],
+  "live": false,
+  "match": [
+    "$.error"
+  ]
+}

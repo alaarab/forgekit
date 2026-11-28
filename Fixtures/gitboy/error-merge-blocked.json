@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pulls/7/merge"
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "error": "Pull request cannot be merged",
+      "details": [
+        "Resolve merge conflicts",
+        "2 approval(s) required for main"
+      ]
+    }
+  },
+  "expected": {
+    "kind": "refused",
+    "reasons": [
+      "Resolve merge conflicts",
+      "2 approval(s) required for main"
+    ]
+  },
+  "required": [
+    "$.error",
+    "$.details[*]"
+  ],
+  "match": [
+    "$.error"
+  ]
+}

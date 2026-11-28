@@ -1,0 +1,49 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pulls/7"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "index": 7,
+      "title": "Add pulls",
+      "author_username": "octo",
+      "state": "open",
+      "merged_at": null,
+      "head_branch": "pulls",
+      "base_branch": "main",
+      "head_sha": "head-sha",
+      "base_sha": "base-sha",
+      "status": "mergeable",
+      "merge_blockers": [],
+      "reviews": [],
+      "body": "",
+      "html_url": "https://gitboy.example.com/octo/app/pulls/7",
+      "auto_merge": null
+    }
+  },
+  "expected": {
+    "pull": {
+      "number": 7,
+      "title": "Add pulls",
+      "headBranch": "pulls",
+      "baseBranch": "main"
+    },
+    "headSHA": "head-sha"
+  },
+  "required": [
+    "$.index",
+    "$.title",
+    "$.author_username",
+    "$.state",
+    "$.head_branch",
+    "$.base_branch",
+    "$.head_sha",
+    "$.base_sha",
+    "$.status",
+    "$.merge_blockers",
+    "$.reviews",
+    "$.html_url"
+  ]
+}

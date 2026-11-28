@@ -1,0 +1,21 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pulls/7/merge"
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "error": "Pull request target changed; inspect the current target before merging"
+    }
+  },
+  "expected": {
+    "kind": "headMoved"
+  },
+  "required": [
+    "$.error"
+  ],
+  "match": [
+    "$.error"
+  ]
+}

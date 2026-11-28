@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pulls/7/diff"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "diff": "diff --git a/a.txt b/a.txt\n+hello\n",
+      "head_sha": "abc123",
+      "merge_base": "def456"
+    }
+  },
+  "expected": {
+    "text": "diff --git a/a.txt b/a.txt\n+hello\n",
+    "headSHA": "abc123"
+  },
+  "required": [
+    "$.diff",
+    "$.head_sha"
+  ]
+}

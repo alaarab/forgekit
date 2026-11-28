@@ -1,0 +1,91 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos?paginated=true&limit=3"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "owner_username": "octo",
+          "name": "public-repo",
+          "description": "A repo",
+          "visibility": "public",
+          "default_branch": "main",
+          "is_archived": false,
+          "pushed_at": "2026-11-03T10:00:00.123Z",
+          "created_at": "2026-01-01T00:00:00Z",
+          "owner_kind": "user",
+          "clone_url": "https://gitboy.example.com/octo/public-repo.git",
+          "ssh_url": "git@gitboy.example.com:octo/public-repo.git"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "owner_username": "octo",
+          "name": "secret",
+          "description": null,
+          "visibility": "private",
+          "default_branch": "trunk",
+          "is_archived": true,
+          "pushed_at": null,
+          "created_at": "2026-02-02T00:00:00Z",
+          "owner_kind": "user",
+          "clone_url": "https://gitboy.example.com/octo/secret.git",
+          "ssh_url": "git@gitboy.example.com:octo/secret.git"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "owner_username": "octo",
+          "name": "inner",
+          "description": null,
+          "visibility": "internal",
+          "default_branch": "main",
+          "is_archived": false,
+          "pushed_at": null,
+          "created_at": "2026-01-30T00:00:00.000000Z",
+          "owner_kind": "user",
+          "clone_url": "https://gitboy.example.com/octo/inner.git",
+          "ssh_url": "git@gitboy.example.com:octo/inner.git"
+        }
+      ],
+      "next_cursor": "eyJhdCI6IjIwMjYtMDEtMzBUMDA6MDA6MDAuMDAwMDAwWiIsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0"
+    }
+  },
+  "expected": {
+    "items": [
+      {
+        "owner": "octo",
+        "name": "public-repo",
+        "isPrivate": false,
+        "defaultBranch": "main",
+        "isArchived": false
+      },
+      {
+        "name": "secret",
+        "isPrivate": true,
+        "isArchived": true
+      },
+      {
+        "name": "inner",
+        "isPrivate": true
+      }
+    ],
+    "next": "eyJhdCI6IjIwMjYtMDEtMzBUMDA6MDA6MDAuMDAwMDAwWiIsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAzIn0"
+  },
+  "required": [
+    "$.items[*].owner_username",
+    "$.items[*].name",
+    "$.items[*].description",
+    "$.items[*].visibility",
+    "$.items[*].default_branch",
+    "$.items[*].is_archived",
+    "$.items[*].pushed_at",
+    "$.items[*].created_at",
+    "$.next_cursor"
+  ],
+  "nullable": [
+    "$.next_cursor"
+  ]
+}

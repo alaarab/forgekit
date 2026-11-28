@@ -37,3 +37,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test
         run: swift test
+
+  contracts:
+    name: Contract fixtures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check recorded contracts
+        run: |
+          node scripts/check-contract.mjs --self-test
+          node scripts/check-contract.mjs --fixtures Fixtures/github --self-test
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.0'
+      - name: Test Kotlin fixtures
+        run: gradle -p kotlin test
