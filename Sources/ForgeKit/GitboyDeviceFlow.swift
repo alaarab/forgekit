@@ -74,7 +74,8 @@ public struct GitboyDeviceCode: Codable, Equatable, Sendable {
 /// the person approving the sign-in) and what it needs (`scopes`).
 public struct GitboyDeviceFlow: Sendable {
     /// The defaults, which are the ones Phren for iPhone shipped with. Another
-    /// app passes its own name and scopes to `init`.
+    /// app passes its own name and scopes to `init`. Add `write:user` to mark
+    /// notifications as read or change repository watches.
     public static let scopes = ["read:user", "read:repo", "write:repo", "read:issue", "write:issue"]
     public static let clientName = "Phren for iPhone"
 

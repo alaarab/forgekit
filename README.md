@@ -13,7 +13,9 @@ Both hosts support the signed-in user, repositories, and issues, including
 editing the title and body, replacing labels and assignees, listing repository
 labels, and adding or removing reactions. Both also support pull requests
 (detail, reviews, checks, merge, merge when green, update branch, conversation,
-diff), CI runs, jobs and logs, starting a run, and runners.
+diff), CI runs, jobs and logs, starting a run, runners, and
+notifications (paged inbox, mark one or all as read, watch or unwatch a
+repository).
 gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
 an issue to an agent on one of your computers). On gitboy 0.2.0, ForgeKit
 also reads branch status and runner load and hold details, rebases branches,
@@ -30,6 +32,7 @@ The public `ForgeCapabilities.rawValue` uses these bit positions:
 | `.canTestSnapshots` | 20 |
 | `.canBatchReads` | 21 |
 | `.issueTriage` | 22 |
+| `.notifications` | 23 |
 
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
@@ -70,6 +73,17 @@ let flow = GitboyDeviceFlow(host: host,
                             clientName: "Example for iPhone",
                             scopes: ["read:user", "read:repo", "write:repo"])
 ```
+
+For gitboy notifications, listing uses `read:user`. Repository items also
+need `read:repo`, and issue and pull request items need `read:issue`. Add
+`write:user` to your requested scopes to mark notifications as read or change
+repository watches. Changing a watch also requires `read:repo`.
+
+ForgeKit takes a caller-supplied GitHub token. For notifications, use a classic
+token with the `notifications` scope. The classic `repo` scope includes that
+access. Check `.notifications` in `forge.capabilities`. If you supply your
+own GitHub transport, it must conform to `GitHubNotificationTransport` to
+expose the inbox.
 
 A token pasted by hand carries no scopes or expiry. Ask the host:
 

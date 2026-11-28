@@ -20,6 +20,11 @@
 - Edit issue titles and bodies, replace labels and assignees, list repository
   labels, and add or remove issue reactions on GitHub and gitboy.
 - Repository and issue labels include a description when the host provides one.
+- Open the notifications inbox on gitboy and GitHub, page through unread or
+  all items, mark one or all as read, and watch or unwatch a repository.
+- gitboy's device-flow defaults still match Phren for iPhone's shipped scopes.
+  Apps opt in to `write:user` to mark notifications as read or change watches.
+  GitHub notifications use the classic `notifications` or `repo` scope.
 
 ### Upgrading
 

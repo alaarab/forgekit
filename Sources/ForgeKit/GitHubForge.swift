@@ -32,6 +32,9 @@ public struct GitHubForge: Forge {
         if !(client is any GitHubIssueTriageTransport) {
             capabilities.remove(.issueTriage)
         }
+        if !(client is any GitHubNotificationTransport) {
+            capabilities.remove(.notifications)
+        }
         self.capabilities = capabilities
     }
 
