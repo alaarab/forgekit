@@ -21,17 +21,17 @@ public struct ForgeLiveLogView: View {
     @StateObject private var log = LiveLog()
     @State private var nearTail = true
 
-    private let job: ForgeJob?
+    private let jobID: String?
     private let events: @Sendable () -> AsyncThrowingStream<ForgeLogEvent, Error>
 
     public init(forge: any Forge, job: ForgeJob) {
-        self.job = job
+        jobID = job.id
         events = { forge.liveLog(of: job) }
     }
 
     /// Opens a fresh stream each time the view starts collecting events.
     public init(events: @escaping @Sendable () -> AsyncThrowingStream<ForgeLogEvent, Error>) {
-        job = nil
+        jobID = nil
         self.events = events
     }
 
@@ -39,7 +39,7 @@ public struct ForgeLiveLogView: View {
         VStack(spacing: 0) {
             ForgeLogContent(count: log.count, groups: log.groups, runs: log.runs,
                             tailRequest: log.tailRequest, onNearTailChanged: { nearTail = $0 })
-                .id(job)
+                .id(jobID)
             if let error = log.error {
                 Text(verbatim: error)
                     .font(.footnote)
@@ -47,7 +47,7 @@ public struct ForgeLiveLogView: View {
                     .padding(8)
             }
         }
-        .task(id: job) {
+        .task(id: jobID) {
             await collect()
         }
     }
