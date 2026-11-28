@@ -67,6 +67,7 @@ final class ForgeCodeTests: XCTestCase {
 
         let entries = try await forge.tree(in: repo, ref: ref, path: "café files")
         XCTAssertTrue(forge.capabilities.contains(.codeBrowsing))
+        XCTAssertEqual(ForgeCapabilities.codeBrowsing.rawValue, 1 << 24)
         XCTAssertEqual(entries.map(\.kind), [.file, .dir, .symlink, .submodule])
         XCTAssertEqual(entries.first, ForgeTreeEntry(name: "guide +#.md", path: path, kind: .file, size: 6, sha: "blob"))
         XCTAssertEqual(try query(0), ["ref": ref, "path": "café files"])

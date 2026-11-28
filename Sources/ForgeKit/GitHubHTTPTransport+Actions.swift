@@ -99,7 +99,7 @@ extension GitHubHTTPTransport {
     private func fetchWithoutCredentials(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url)
         req.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
-        let (data, response) = try await networkSession.data(for: req,
+        let (data, response) = try await networkSession.forgeData(for: req,
                                                              delegate: GitHubHTTPSOnlyRedirectPolicy.shared)
         guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
         return (data, http)

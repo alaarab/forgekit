@@ -4,10 +4,40 @@
 
 ### Added
 
+- Save multiple credentials on one host, select a default account, and remove
+  accounts individually.
+- Configure Keychain protection with `ForgeKeychainAccessibility`. Saving an
+  account applies the selected accessibility to its item.
+- gitboy hosts accept bracketed IPv6 addresses with an optional port.
+- Apps can opt in to plain HTTP for local gitboy hosts. Requests and device
+  approval links stay on the configured origin, and saved HTTPS accounts keep
+  their existing IDs.
+- Read a gitboy branch's head, divergence, pull request, pipeline and protection.
+- Runner lists include load and hold details when gitboy reports them.
+- Rebase a gitboy branch with a check that its head is still at the expected SHA.
+- Test working-tree changes in gitboy CI without pushing a branch.
+- Batch up to 20 gitboy API reads and get a status and JSON body for each.
+- Edit issue titles and bodies, replace labels and assignees, list repository
+  labels, and add or remove issue reactions on GitHub and gitboy.
+- Repository and issue labels include a description when the host provides one.
+- Open the notifications inbox on gitboy and GitHub, page through unread or
+  all items, mark one or all as read, and watch or unwatch a repository.
+- gitboy's device-flow defaults still match Phren for iPhone's shipped scopes.
+  Apps opt in to `write:user` to mark notifications as read or change watches.
+  GitHub notifications use the classic `notifications` or `repo` scope.
 - Browse directory trees, bounded file previews, READMEs, branches, tags and
   commits with diffs on GitHub and gitboy.
 - `ForgeCapabilities.codeBrowsing` lets apps show browsing on supported
   transports.
+
+### Upgrading
+
+- Keep the same Keychain service. Host-only credentials move to account keys
+  on first access and remain readable if the move fails. A credential without
+  a login uses the empty login until the next successful save with a login on
+  that host.
+- Existing host-based reads and deletes use the default account. Use
+  `ForgeAccountID` to select an account directly.
 
 ## 0.3.4
 

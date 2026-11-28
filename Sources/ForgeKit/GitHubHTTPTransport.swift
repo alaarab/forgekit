@@ -99,7 +99,7 @@ public actor GitHubHTTPTransport: GitHubTransport {
                         etagKey: String? = nil,
                         body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
         let req = try makeRequest(path, method: method, accept: accept, etagKey: etagKey, body: body)
-        let (data, response) = try await session.data(for: req, delegate: GitHubRedirectPolicy.shared)
+        let (data, response) = try await session.forgeData(for: req, delegate: GitHubRedirectPolicy.shared)
         guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
 
         try Self.checkRateLimit(http, data: data)
