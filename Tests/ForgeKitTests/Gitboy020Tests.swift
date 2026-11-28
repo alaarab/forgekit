@@ -51,6 +51,7 @@ final class Gitboy020Tests: XCTestCase {
         """)
         let client: any Forge = gitboy()
         XCTAssertTrue(client.capabilities.contains(.hasBranchStatus))
+        XCTAssertEqual(ForgeCapabilities.hasBranchStatus.rawValue, 1 << 18)
 
         let status = try await client.branchStatus(in: repo(), branch: branch)
 
@@ -80,6 +81,7 @@ final class Gitboy020Tests: XCTestCase {
         """)
         let client: any Forge = gitboy()
         XCTAssertTrue(client.capabilities.contains(.canRebaseBranch))
+        XCTAssertEqual(ForgeCapabilities.canRebaseBranch.rawValue, 1 << 19)
 
         let result = try await client.rebaseBranch(in: repo(), branch: "topic/ship", onto: "next",
                                                    expectedHeadSHA: headSHA)
@@ -132,6 +134,7 @@ final class Gitboy020Tests: XCTestCase {
         """)
         let client: any Forge = gitboy()
         XCTAssertTrue(client.capabilities.contains(.canTestSnapshots))
+        XCTAssertEqual(ForgeCapabilities.canTestSnapshots.rawValue, 1 << 20)
         let run = try await client.testSnapshot(in: repo(), baseSHA: baseSHA, changes: [
             .text(path: "script.sh", content: "exit 0", executable: true),
             .binary(path: "binary.dat", content: Data([0, 255])),
@@ -184,6 +187,7 @@ final class Gitboy020Tests: XCTestCase {
         """)
         let client: any Forge = gitboy()
         XCTAssertTrue(client.capabilities.contains(.canBatchReads))
+        XCTAssertEqual(ForgeCapabilities.canBatchReads.rawValue, 1 << 21)
         let paths = ["/user/runners", "/api/v1/repos/octo/app/status?branch=next%2Bci",
                      "/repos/octo/app/feature", "/repos/octo/app/empty"]
         let responses = try await client.batch(paths)

@@ -6,7 +6,8 @@ two hosts, so one set of screens works against either:
 - **GitHub**, through a small `GitHubTransport` (ForgeKit ships
   `GitHubHTTPTransport`, a URLSession implementation with bearer auth and
   origin-pinned redirects).
-- **gitboy**, through `GitboyClient`, including device-flow sign-in.
+- **gitboy**, through `GitboyClient`, including device-flow sign-in, IPv6
+  addresses, and opt-in HTTP for local hosts.
 
 What it covers on both hosts: the signed-in user, repositories, issues, pull
 requests (detail, reviews, checks, merge, merge when green, update branch,
@@ -18,13 +19,22 @@ tests working-tree snapshots in CI, and batches API reads.
 `forge.capabilities` says what a host can do, so a screen shows or hides a
 control instead of asking which host it is on.
 
+The public `ForgeCapabilities.rawValue` uses these bit positions:
+
+| Capability | Bit |
+| --- | ---: |
+| `.hasBranchStatus` | 18 |
+| `.canRebaseBranch` | 19 |
+| `.canTestSnapshots` | 20 |
+| `.canBatchReads` | 21 |
+
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
 [`CHANGELOG.md`](CHANGELOG.md) for what each version changed.
 
 ForgeKit depends on Foundation only. On Apple platforms it uses Security for
-the gitboy credential Keychain; elsewhere it falls back to an in-memory store
-for tests.
+the credential Keychain. An in-memory credential store is available on every
+platform.
 
 ## Who uses it
 
@@ -35,6 +45,19 @@ for tests.
 
 ## Using it from your own app
 
+gitboy hosts use HTTPS by default. Put IPv6 literals in brackets and add a
+port when needed. For a trusted local instance, explicitly opt in to HTTP.
+
+```swift
+let host = try ForgeHost.gitboy(domain: "[fd00::1]:8443")
+let localHost = try ForgeHost.gitboy(domain: "http://gitboy.local:8080",
+                                   allowInsecureLocalHTTP: true)
+```
+
+The HTTP option accepts loopback, private and link-local addresses, `.local`
+names, and single-label names. The server's configured external URL must match
+the chosen scheme, host, and port for device-flow approval.
+
 The defaults are Phren for iPhone's, because its saved credentials must keep
 loading. Another app says who it is:
 
@@ -43,9 +66,6 @@ loading. Another app says who it is:
 let flow = GitboyDeviceFlow(host: host,
                             clientName: "Example for iPhone",
                             scopes: ["read:user", "read:repo", "write:repo"])
-
-// Its own Keychain service, so two apps never read each other's accounts.
-let store = ForgeKeychainCredentialStore(service: "com.example.app.forge")
 ```
 
 A token pasted by hand carries no scopes or expiry. Ask the host:
@@ -60,6 +80,42 @@ snapshot use an account token with `write:repo`. Batch reads use the scopes
 of their individual endpoints. Pass paths such as `/user` and
 `/repos/octo/app/status?branch=main` to `batch(_:)` and check each response's
 status before decoding its JSON body.
+
+### Saving credentials
+
+Pass a Keychain service specific to your app, and use the login verified by the
+forge to identify the account:
+
+```swift
+let store = ForgeKeychainCredentialStore(
+    service: "com.example.app.forge",
+    accessibility: .whenUnlockedThisDeviceOnly
+)
+let account = ForgeAccountID(host: host, login: user.login)
+try store.save(credential, for: account)
+let accounts = store.accounts(on: host)
+let saved = store.credential(for: account)
+```
+
+Account logins are case-insensitive. `credential(for: host)` reads the most
+recently saved account on that host, or the account last selected with
+`setDefault(_:)` if no account has been saved since. Use `remove(_:)` to sign
+out of one account. The older host-based methods still work. A host-based
+delete removes the default account, and a host-based save uses the login in
+the credential, with an empty login for credentials without a user.
+
+Keep the same service when upgrading. Existing Keychain credentials move on
+first access. A credential with no login remains available under the empty
+login until a named account is successfully saved on that host.
+
+The default protection is `.afterFirstUnlockThisDeviceOnly`. Use
+`.whenUnlockedThisDeviceOnly` to limit access to when the device is unlocked.
+Saving an account again applies the configured protection to its existing
+item. On macOS, new items use the data-protection Keychain, which uses the
+app's code-signing entitlements to determine access.
+
+Use `ForgeInMemoryCredentialStore()` for storage that lasts only as long as
+the store is retained.
 
 For GitHub requests ForgeKit does not make (file contents, refs), extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
