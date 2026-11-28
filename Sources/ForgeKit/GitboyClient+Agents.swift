@@ -82,14 +82,15 @@ struct GitboyAgentSessionDTO: Decodable, Sendable {
     }
 
     /// nil only when the row has no id: nothing could key or cancel it.
-    /// `issue` fills in the repository and number a row leaves out.
-    func forgeSession(host: ForgeHost, issue: ForgeIssue? = nil) -> ForgeAgentSession? {
+    /// The caller can fill in the repository and issue number a row leaves out.
+    func forgeSession(host: ForgeHost, repository fallbackRepository: String? = nil,
+                      issueNumber: Int? = nil) -> ForgeAgentSession? {
         guard let sessionID = GitboyRunnerMapping.nonEmpty(id) else { return nil }
         return ForgeAgentSession(
             host: host,
             sessionID: sessionID,
-            repository: GitboyRunnerMapping.nonEmpty(repository?.fullName) ?? issue?.repo.fullName,
-            issueNumber: issueIndex ?? issue?.number,
+            repository: GitboyRunnerMapping.nonEmpty(repository?.fullName) ?? fallbackRepository,
+            issueNumber: issueIndex ?? issueNumber,
             computerID: GitboyRunnerMapping.nonEmpty(runner?.id),
             computerName: GitboyRunnerMapping.nonEmpty(runner?.name),
             harness: GitboyRunnerMapping.nonEmpty(harness) ?? "",
@@ -143,6 +144,51 @@ extension GitboyClient {
         let bearer = try authorization()
         let (data, _) = try await transport.send("user/agent-sessions", bearer: bearer)
         return try sessions(from: data, issue: nil)
+    }
+
+    /// Polls the agent session until it finishes.
+    public nonisolated func watch(_ session: ForgeAgentSession) -> AsyncThrowingStream<ForgeAgentSession, Error> {
+        watch(session, poller: ForgePoller())
+    }
+
+    nonisolated func watch(_ session: ForgeAgentSession,
+                           poller: ForgePoller) -> AsyncThrowingStream<ForgeAgentSession, Error> {
+        ForgeWatchers.stream { continuation in
+            try await self.withWatch(continuation) {
+                try await poller.poll(into: continuation, finished: { !$0.status.isActive }) {
+                    try await self.readSession(session)
+                }
+            }
+        }
+    }
+
+    private func readSession(_ session: ForgeAgentSession) async throws -> ForgeAgentSession {
+        let parts = (session.repository ?? "").split(separator: "/", omittingEmptySubsequences: false)
+        let path: String
+        if parts.count == 2, parts.allSatisfy({ !$0.isEmpty }), let number = session.issueNumber {
+            path = "repos/\(Self.pathSegment(String(parts[0])))/\(Self.pathSegment(String(parts[1])))"
+                + "/issues/\(number)/agent-sessions"
+        } else {
+            path = "user/agent-sessions"
+        }
+
+        var query: [URLQueryItem] = []
+        var seenCursors: Set<String> = []
+        while true {
+            try Task.checkCancellation()
+            let (data, _) = try await transport.send(path, query: query, bearer: authorization())
+            guard let page = try? JSONDecoder().decode(GitboyPage<GitboyAgentSessionDTO>.self, from: data) else {
+                throw ForgeError.invalidResponse
+            }
+            if let row = page.items.first(where: { GitboyRunnerMapping.nonEmpty($0.id) == session.sessionID }),
+               let updated = row.forgeSession(host: host, repository: session.repository,
+                                              issueNumber: session.issueNumber) {
+                return updated
+            }
+            guard let cursor = page.nextCursor, !cursor.isEmpty else { throw ForgeError.notFound }
+            guard seenCursors.insert(cursor).inserted else { throw ForgeError.invalidResponse }
+            query = [URLQueryItem(name: "cursor", value: cursor)]
+        }
     }
 
     public func startAgentSession(on issue: ForgeIssue, computer: ForgeComputer,
@@ -234,12 +280,12 @@ extension GitboyClient {
         guard let page = try? JSONDecoder().decode(GitboyPage<GitboyAgentSessionDTO>.self, from: data) else {
             throw ForgeError.invalidResponse
         }
-        return page.items.compactMap { $0.forgeSession(host: host, issue: issue) }
+        return page.items.compactMap { $0.forgeSession(host: host, repository: issue?.repo.fullName, issueNumber: issue?.number) }
     }
 
     private func session(from data: Data, issue: ForgeIssue?) throws -> ForgeAgentSession {
         guard let dto = try? JSONDecoder().decode(GitboyAgentSessionDTO.self, from: data),
-              let session = dto.forgeSession(host: host, issue: issue) else {
+              let session = dto.forgeSession(host: host, repository: issue?.repo.fullName, issueNumber: issue?.number) else {
             throw ForgeError.invalidResponse
         }
         return session

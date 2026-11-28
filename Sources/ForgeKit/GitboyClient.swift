@@ -248,6 +248,7 @@ public actor GitboyClient: Forge {
     /// Internal, not private: the pulls extension in another file reads these.
     let transport: GitboyTransport
     var token: String?
+    private var watchers = ForgeWatchers()
     /// The live-log streams this client started, so `invalidate()` can end
     /// them. Internal for the runs extension that registers and clears them.
     var logStreams: [UUID: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation] = [:]
@@ -262,16 +263,17 @@ public actor GitboyClient: Forge {
     }
 
     public func setToken(_ token: String?) {
+        guard !invalidated else { return }
         self.token = token
+        if token?.isEmpty != false { watchers.signOut() }
     }
 
-    /// Signs this host out for good: the token is dropped, every live-log
-    /// stream this client started is ended, and every later call — a stream's
-    /// next reconnect included — throws `.notSignedIn` instead of reusing a
-    /// token held from before.
+    /// Drops the token permanently and ends active live logs and watches.
+    /// Later calls fail with `.notSignedIn`.
     public func invalidate() {
         invalidated = true
         token = nil
+        watchers.signOut()
         let live = Array(logStreams.values)
         logStreams.removeAll()
         for continuation in live {
@@ -308,6 +310,18 @@ public actor GitboyClient: Forge {
         // An empty cursor is "no more pages", the same as null.
         let next = (page.nextCursor?.isEmpty == false) ? page.nextCursor : nil
         return ForgePage(items: repos, next: next)
+    }
+
+    func withWatch<State: Sendable>(
+        _ continuation: AsyncThrowingStream<State, Error>.Continuation,
+        work: @Sendable () async throws -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        _ = try authorization()
+        let id = UUID()
+        watchers.track(id, continuation)
+        defer { watchers.remove(id) }
+        try await work()
     }
 
     func authorization() throws -> String {

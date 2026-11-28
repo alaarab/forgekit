@@ -18,6 +18,7 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     private let session: URLSession
     private var token: String?
+    private var watchers = ForgeWatchers()
     /// Runs before every request; throwing refuses it. An app's demo mode
     /// uses this to keep sample screens off the network.
     private let preflight: (@Sendable () throws -> Void)?
@@ -46,8 +47,21 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     public func setToken(_ token: String?) {
         self.token = token
+        if token == nil { watchers.signOut() }
         // An ETag belongs to what the old token could see.
         etags.removeAll()
+    }
+
+    func withWatch<State: Sendable>(
+        _ continuation: AsyncThrowingStream<State, Error>.Continuation,
+        work: @Sendable () async throws -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        guard token != nil else { throw ForgeError.notSignedIn }
+        let id = UUID()
+        watchers.track(id, continuation)
+        defer { watchers.remove(id) }
+        try await work()
     }
 
     // MARK: - Request plumbing

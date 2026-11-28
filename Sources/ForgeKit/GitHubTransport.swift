@@ -65,6 +65,12 @@ public protocol GitHubTransport: Sendable {
 // one that does not keeps compiling, and `GitHubForge` leaves those
 // capabilities out. `GitHubHTTPTransport` conforms to all of them.
 
+/// Reads agent sessions for an app whose GitHub transport supplies them.
+public protocol GitHubAgentSessionTransport: GitHubTransport {
+    /// Reads the current state of the given session.
+    func agentSession(_ session: ForgeAgentSession) async throws -> ForgeAgentSession
+}
+
 /// Listing and starting workflows.
 public protocol GitHubWorkflowTransport: GitHubTransport {
     func workflows(owner: String, repo: String) async throws -> [GitHubWorkflowDTO]

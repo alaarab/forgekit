@@ -126,6 +126,17 @@ extension GitHubForge {
                               canCancel: !run.status.isTerminal)
     }
 
+    /// Polls the run and its jobs until the run finishes.
+    public func watch(_ run: ForgeRun) -> AsyncThrowingStream<ForgeRunDetail, Error> {
+        watch(run, poller: ForgePoller())
+    }
+
+    func watch(_ run: ForgeRun, poller: ForgePoller) -> AsyncThrowingStream<ForgeRunDetail, Error> {
+        pollWatch(using: poller, finished: { $0.run.status.isTerminal }) {
+            try await self.run(in: run.repo, id: run.runID)
+        }
+    }
+
     /// Every job GitHub returns, deduped by job id alone: `filter=latest` has
     /// already picked the newest attempt of each job, and a matrix runs several
     /// jobs under one display name, so a name is never a key. Sorted by name
