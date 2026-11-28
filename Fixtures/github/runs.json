@@ -1,0 +1,67 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/actions/runs"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "workflow_runs": [
+        {
+          "id": 12,
+          "run_number": 12,
+          "name": "CI",
+          "display_title": "Fix the build",
+          "head_branch": "main",
+          "head_sha": "sha-12",
+          "event": "push",
+          "actor": {
+            "login": "octo"
+          },
+          "status": "completed",
+          "conclusion": "failure",
+          "created_at": "2026-11-03T09:00:00Z",
+          "updated_at": "2026-11-03T09:10:00Z",
+          "html_url": "https://github.com/octo/app/actions/runs/12"
+        },
+        {
+          "id": 11,
+          "run_number": 11,
+          "name": "CI",
+          "display_title": null,
+          "head_branch": "main",
+          "head_sha": "sha-11",
+          "event": "push",
+          "actor": {
+            "login": "octo"
+          },
+          "status": "completed",
+          "conclusion": "success",
+          "created_at": "2026-11-03T09:00:00Z",
+          "updated_at": "2026-11-03T09:10:00Z",
+          "html_url": "https://github.com/octo/app/actions/runs/11"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "items": [
+      {
+        "runID": "12",
+        "title": "Fix the build",
+        "status": "failed"
+      },
+      {
+        "runID": "11",
+        "title": "CI",
+        "status": "success"
+      }
+    ]
+  },
+  "required": [
+    "$.workflow_runs[*].id",
+    "$.workflow_runs[*].display_title",
+    "$.workflow_runs[*].status",
+    "$.workflow_runs[*].conclusion"
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/auth/device/token"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "access_token": "gb-token",
+      "token_type": "Bearer",
+      "scope": "read:user read:repo",
+      "expires_at": "2026-11-03T10:00:00.123Z",
+      "user": {
+        "username": "octo"
+      },
+      "setup": false
+    }
+  },
+  "expected": {
+    "kind": "authorized",
+    "credential": {
+      "token": "gb-token",
+      "scopes": [
+        "read:user",
+        "read:repo"
+      ],
+      "user": {
+        "login": "octo"
+      }
+    }
+  },
+  "required": [
+    "$.access_token",
+    "$.scope",
+    "$.expires_at",
+    "$.user.username"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/actions/runners"
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "message": "Resource not accessible by integration"
+    }
+  },
+  "expected": {
+    "kind": "unauthorized",
+    "message": "You need admin access to see this repository's runners."
+  },
+  "required": [
+    "$.message"
+  ],
+  "live": false
+}

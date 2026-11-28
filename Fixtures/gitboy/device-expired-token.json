@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/auth/device/token"
+  },
+  "response": {
+    "status": 400,
+    "body": {
+      "error": "expired_token",
+      "error_description": "This device code expired; start again"
+    }
+  },
+  "expected": {
+    "kind": "expired"
+  },
+  "required": [
+    "$.error",
+    "$.error_description"
+  ],
+  "match": [
+    "$.error",
+    "$.error_description"
+  ]
+}

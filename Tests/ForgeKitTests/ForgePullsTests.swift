@@ -116,15 +116,10 @@ extension ForgePullsTests {
     }
 
     func testGitboyListReadsThePagedEnvelopeAndItsCursor() async throws {
-        StubURLProtocol.stub("repos/octo/app/pulls", status: 200, body: """
-        {"items":[
-          {"index":9,"title":"Next page","author_username":"octo","state":"open","merged_at":null,
-           "head_branch":"next","base_branch":"main"}
-        ],"next_cursor":"cursor-2"}
-        """)
+        try Fixture.stub("gitboy/pulls")
 
         let page = try await makeGitboy().pullRequests(in: gitboyRepo(), state: .open, cursor: "cursor-1")
-        XCTAssertEqual(page.next, "cursor-2")
+        XCTAssertEqual(page.next, "9")
         XCTAssertEqual(page.items.map(\.number), [9])
 
         let items = try queryItems(in: try XCTUnwrap(StubURLProtocol.requests.last?.url))
@@ -277,8 +272,7 @@ extension ForgePullsTests {
 
 extension ForgePullsTests {
     func testGitboyMergeReturnsTheMergeCommit() async throws {
-        StubURLProtocol.stub("pulls/7/merge", status: 200,
-                             body: #"{"merged":true,"merge_commit_sha":"merge-sha"}"#)
+        try Fixture.stub("gitboy/pull-merge")
 
         let outcome = try await makeGitboy().merge(gitboyPull(number: 7), method: .squash,
                                                    expectedHeadSHA: "head-sha")
@@ -291,10 +285,7 @@ extension ForgePullsTests {
     }
 
     func testGitboyMergeRefusalKeepsItsBlockerSentences() async throws {
-        StubURLProtocol.stub("pulls/7/merge", status: 409, body: """
-        {"error":"Pull request cannot be merged",
-         "details":["Resolve merge conflicts","2 approval(s) required for main"]}
-        """)
+        try Fixture.stub("gitboy/error-merge-blocked")
 
         let outcome = try await makeGitboy().merge(gitboyPull(number: 7), method: .merge,
                                                    expectedHeadSHA: "head-sha")
@@ -302,8 +293,7 @@ extension ForgePullsTests {
     }
 
     func testGitboyMergeReportsAHeadThatMoved() async throws {
-        StubURLProtocol.stub("pulls/7/merge", status: 409,
-                             body: #"{"error":"Pull request head changed; inspect the current source before merging"}"#)
+        try Fixture.stub("gitboy/error-merge-head")
 
         let outcome = try await makeGitboy().merge(gitboyPull(number: 7), method: .rebase,
                                                    expectedHeadSHA: "head-sha")
@@ -311,8 +301,7 @@ extension ForgePullsTests {
     }
 
     func testGitboyMergeReportsATargetThatMoved() async throws {
-        StubURLProtocol.stub("pulls/7/merge", status: 409,
-                             body: #"{"error":"Pull request target changed; inspect the current target before merging"}"#)
+        try Fixture.stub("gitboy/error-merge-target")
 
         let outcome = try await makeGitboy().merge(gitboyPull(number: 7), method: .merge,
                                                    expectedHeadSHA: "head-sha")
@@ -333,13 +322,8 @@ extension ForgePullsTests {
     }
 
     func testGitboyRebaseMergePinsTheTargetCommit() async throws {
-        StubURLProtocol.stub("pulls/7", status: 200, body: """
-        {"index":7,"title":"Add pulls","author_username":"octo","state":"open","merged_at":null,
-         "head_branch":"pulls","base_branch":"main","head_sha":"head-sha","base_sha":"base-sha",
-         "status":"mergeable","merge_blockers":[]}
-        """)
-        StubURLProtocol.stub("pulls/7/merge", status: 200,
-                             body: #"{"merged":true,"merge_commit_sha":"merge-sha"}"#)
+        try Fixture.stub("gitboy/pull")
+        try Fixture.stub("gitboy/pull-merge")
 
         let outcome = try await makeGitboy().merge(gitboyPull(number: 7), method: .rebase,
                                                    expectedHeadSHA: "head-sha")
@@ -384,10 +368,8 @@ extension ForgePullsTests {
         }, "The current head must not be read to sign a review")
     }
 
-    func testGitboyReviewReportsAHeadThatMoved() async {
-        StubURLProtocol.stub("pulls/7/reviews", status: 409, body: """
-        {"error":"Pull request head changed; reload and inspect the current diff before reviewing"}
-        """)
+    func testGitboyReviewReportsAHeadThatMoved() async throws {
+        try Fixture.stub("gitboy/error-review-head")
 
         do {
             try await makeGitboy().review(gitboyPull(number: 7), verdict: .approve,
@@ -455,28 +437,9 @@ extension ForgePullsTests {
     }
 
     func testGitHubDetailMapsMergeabilityAndEveryCheckConclusion() async throws {
-        StubURLProtocol.stub("pulls/12", status: 200,
-                             body: githubDetailJSON(mergeableState: "dirty"))
-        StubURLProtocol.stub("pulls/12/reviews", status: 200, body: """
-        [{"user":{"login":"alice"},"state":"APPROVED","submitted_at":"2026-11-02T10:00:00Z"},
-         {"user":{"login":"bob"},"state":"CHANGES_REQUESTED","submitted_at":"2026-11-02T11:00:00Z"},
-         {"user":{"login":"bob"},"state":"APPROVED","submitted_at":"2026-11-02T12:00:00Z"},
-         {"user":{"login":"carol"},"state":"COMMENTED","submitted_at":"2026-11-02T13:00:00Z"}]
-        """)
-        StubURLProtocol.stub("commits/head-sha/check-runs", status: 200, body: """
-        {"total_count":8,"check_runs":[
-          {"name":"a-success","status":"completed","conclusion":"success",
-           "started_at":"2026-11-03T10:00:00Z","completed_at":"2026-11-03T10:00:20Z"},
-          {"name":"b-failure","status":"completed","conclusion":"failure",
-           "html_url":"https://github.com/octo/app/runs/1"},
-          {"name":"c-timed","status":"completed","conclusion":"timed_out"},
-          {"name":"d-cancelled","status":"completed","conclusion":"cancelled"},
-          {"name":"e-action","status":"completed","conclusion":"action_required"},
-          {"name":"f-skipped","status":"completed","conclusion":"skipped"},
-          {"name":"g-neutral","status":"completed","conclusion":"neutral"},
-          {"name":"h-running","status":"in_progress","conclusion":null}
-        ]}
-        """)
+        try Fixture.stub("github/pull")
+        try Fixture.stub("github/pull-reviews")
+        try Fixture.stub("github/pull-checks")
 
         let detail = try await makeGitHub().pullRequest(in: githubRepo(), number: 12)
 

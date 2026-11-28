@@ -1,0 +1,96 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/octo/app/commits/head-sha/check-runs"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "total_count": 8,
+      "check_runs": [
+        {
+          "name": "a-success",
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-11-03T10:00:00Z",
+          "completed_at": "2026-11-03T10:00:20Z"
+        },
+        {
+          "name": "b-failure",
+          "status": "completed",
+          "conclusion": "failure",
+          "html_url": "https://github.com/octo/app/runs/1"
+        },
+        {
+          "name": "c-timed",
+          "status": "completed",
+          "conclusion": "timed_out"
+        },
+        {
+          "name": "d-cancelled",
+          "status": "completed",
+          "conclusion": "cancelled"
+        },
+        {
+          "name": "e-action",
+          "status": "completed",
+          "conclusion": "action_required"
+        },
+        {
+          "name": "f-skipped",
+          "status": "completed",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "g-neutral",
+          "status": "completed",
+          "conclusion": "neutral"
+        },
+        {
+          "name": "h-running",
+          "status": "in_progress",
+          "conclusion": null
+        }
+      ]
+    }
+  },
+  "expected": [
+    {
+      "name": "b-failure",
+      "state": "failing"
+    },
+    {
+      "name": "c-timed",
+      "state": "failing"
+    },
+    {
+      "name": "d-cancelled",
+      "state": "failing"
+    },
+    {
+      "name": "e-action",
+      "state": "failing"
+    },
+    {
+      "name": "h-running",
+      "state": "pending"
+    },
+    {
+      "name": "a-success",
+      "state": "passing"
+    },
+    {
+      "name": "f-skipped",
+      "state": "skipped"
+    },
+    {
+      "name": "g-neutral",
+      "state": "neutral"
+    }
+  ],
+  "required": [
+    "$.check_runs[*].name",
+    "$.check_runs[*].status",
+    "$.check_runs[*].conclusion"
+  ]
+}

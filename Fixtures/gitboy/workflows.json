@@ -1,0 +1,100 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/ci/workflows"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "path": ".github/workflows/release.yml",
+        "name": "Release",
+        "dispatch": true,
+        "inputs": {
+          "version": {
+            "description": "Version to tag",
+            "required": true
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false
+          },
+          "channel": {
+            "type": "choice",
+            "options": [
+              "stable",
+              "preview"
+            ],
+            "default": "stable"
+          },
+          "bare": {
+            "type": "string"
+          }
+        },
+        "errors": [],
+        "enabled": true
+      },
+      {
+        "path": ".github/workflows/ci.yml",
+        "name": "CI",
+        "dispatch": false,
+        "inputs": {},
+        "errors": [],
+        "enabled": true
+      },
+      {
+        "path": ".github/workflows/broken.yml",
+        "name": "broken.yml",
+        "dispatch": false,
+        "inputs": {},
+        "errors": [
+          {
+            "path": ".github/workflows/broken.yml",
+            "message": "Workflow could not be read"
+          }
+        ],
+        "enabled": true
+      }
+    ]
+  },
+  "expected": [
+    {
+      "name": "Pipeline",
+      "workflowID": "",
+      "inputs": []
+    },
+    {
+      "name": "Release",
+      "workflowID": ".github/workflows/release.yml",
+      "inputs": [
+        {
+          "name": "bare",
+          "isRequired": false
+        },
+        {
+          "name": "channel",
+          "defaultValue": "stable",
+          "options": [
+            "stable",
+            "preview"
+          ]
+        },
+        {
+          "name": "dry_run",
+          "defaultValue": "false"
+        },
+        {
+          "name": "version",
+          "isRequired": true,
+          "description": "Version to tag"
+        }
+      ]
+    }
+  ],
+  "required": [
+    "$[*].path",
+    "$[*].name",
+    "$[*].inputs",
+    "$[*].dispatch"
+  ]
+}

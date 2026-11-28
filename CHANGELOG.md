@@ -7,6 +7,9 @@
 - `ForgeUI` adds themeable SwiftUI views for unified diffs, Markdown,
   highlighted source, and job logs. Logs show ANSI colors, collapse groups,
   and can follow a live job. The parsers also work on Linux.
+- Share gitboy and GitHub response fixtures between Swift and Kotlin tests.
+- Check gitboy response shapes and client-facing error messages in CI with
+  the contract checker, using a live instance or recorded answers.
 - Save multiple credentials on one host, select a default account, and remove
   accounts individually.
 - Configure Keychain protection with `ForgeKeychainAccessibility`. Saving an

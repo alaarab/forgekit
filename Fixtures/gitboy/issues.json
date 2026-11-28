@@ -1,0 +1,96 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/issues?paginated=true&state=open&limit=2"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "items": [
+        {
+          "index": 12,
+          "title": "Crash on launch",
+          "state": "open",
+          "author_username": "octo",
+          "labels": [
+            {
+              "name": "bug",
+              "color": "#d73a4a"
+            },
+            {
+              "name": "ui",
+              "color": "7ba95b"
+            }
+          ],
+          "assignees": [
+            {
+              "username": "ada"
+            }
+          ],
+          "comment_count": 3,
+          "updated_at": "2026-11-03T10:00:00Z"
+        },
+        {
+          "index": 11,
+          "title": "Old idea",
+          "state": "open",
+          "author_username": "ada",
+          "labels": [],
+          "assignees": [],
+          "comment_count": 0,
+          "updated_at": null,
+          "created_at": "2026-02-02T00:00:00Z"
+        }
+      ],
+      "next_cursor": "12",
+      "counts": {
+        "open": 51,
+        "closed": 1
+      },
+      "total": 51
+    }
+  },
+  "expected": {
+    "items": [
+      {
+        "number": 12,
+        "state": "open",
+        "author": "octo",
+        "comments": 3,
+        "labels": [
+          {
+            "name": "bug",
+            "colorHex": "d73a4a"
+          },
+          {
+            "name": "ui",
+            "colorHex": "7ba95b"
+          }
+        ],
+        "assignees": [
+          "ada"
+        ]
+      },
+      {
+        "number": 11,
+        "state": "open",
+        "comments": 0
+      }
+    ],
+    "next": "12"
+  },
+  "required": [
+    "$.items[*].index",
+    "$.items[*].title",
+    "$.items[*].state",
+    "$.items[*].author_username",
+    "$.items[*].labels",
+    "$.items[*].assignees",
+    "$.items[*].comment_count",
+    "$.items[*].updated_at",
+    "$.next_cursor"
+  ],
+  "nullable": [
+    "$.next_cursor"
+  ]
+}

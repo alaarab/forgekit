@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pulls/7/update-branch"
+  },
+  "response": {
+    "status": 409,
+    "body": {
+      "error": "Pull request head changed; inspect the current source before updating it"
+    }
+  },
+  "expected": {
+    "kind": "conflict",
+    "message": "The branch moved. Reload and try again."
+  },
+  "required": [
+    "$.error"
+  ],
+  "match": [
+    "$.error"
+  ]
+}

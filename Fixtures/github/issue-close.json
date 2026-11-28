@@ -1,0 +1,39 @@
+{
+  "request": {
+    "method": "PATCH",
+    "path": "/repos/octo/app/issues/5"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "number": 5,
+      "title": "Crash on launch",
+      "body": "Steps to reproduce.",
+      "user": {
+        "login": "octo"
+      },
+      "state": "closed",
+      "labels": [],
+      "assignees": [],
+      "comments": 2,
+      "updated_at": "2026-11-03T12:00:00Z",
+      "html_url": "https://github.com/octo/app/issues/5"
+    }
+  },
+  "expected": {
+    "number": 5,
+    "state": "closed"
+  },
+  "required": [
+    "$.number",
+    "$.title",
+    "$.body",
+    "$.user.login",
+    "$.state",
+    "$.labels",
+    "$.assignees",
+    "$.comments",
+    "$.updated_at",
+    "$.html_url"
+  ]
+}

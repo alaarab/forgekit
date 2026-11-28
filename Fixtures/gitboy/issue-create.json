@@ -1,0 +1,37 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/issues"
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "index": 13,
+      "title": "New issue",
+      "body": "Please fix",
+      "state": "open",
+      "author_username": "octo",
+      "labels": [],
+      "assignees": [],
+      "updated_at": "2026-11-03T10:00:00Z",
+      "comments": [],
+      "earlier_comments": 0
+    }
+  },
+  "expected": {
+    "number": 13,
+    "state": "open",
+    "title": "New issue"
+  },
+  "required": [
+    "$.index",
+    "$.title",
+    "$.state",
+    "$.author_username",
+    "$.labels",
+    "$.assignees",
+    "$.updated_at",
+    "$.body",
+    "$.comments"
+  ]
+}

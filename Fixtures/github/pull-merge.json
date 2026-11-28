@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/repos/octo/app/pulls/12/merge"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "sha": "merge-sha",
+      "merged": true,
+      "message": "Pull Request successfully merged"
+    }
+  },
+  "expected": {
+    "kind": "merged",
+    "sha": "merge-sha"
+  },
+  "required": [
+    "$.sha",
+    "$.merged",
+    "$.message"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pulls/7/merge"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "merged": true,
+      "merge_commit_sha": "merge-sha"
+    }
+  },
+  "expected": {
+    "kind": "merged",
+    "sha": "merge-sha"
+  },
+  "required": [
+    "$.merge_commit_sha"
+  ]
+}
