@@ -177,6 +177,11 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Mark a draft pull request ready for review.
     public static let markReady     = ForgeCapabilities(rawValue: 1 << 17)
 
+    /// Read branch divergence, pull request, pipeline and protection together.
+    public static let hasBranchStatus = ForgeCapabilities(rawValue: 1 << 18)
+    /// Rebase a branch on the server.
+    public static let canRebaseBranch = ForgeCapabilities(rawValue: 1 << 19)
+
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
@@ -187,7 +192,7 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
         .pullRequests, .cancelJob, .playJob, .accountRunners,
-        .pullComments, .pullDiffs, .agentSessions,
+        .pullComments, .pullDiffs, .agentSessions, .hasBranchStatus, .canRebaseBranch,
         .startRuns, .autoMerge, .updateBranch, .markReady,
     ]
 }
@@ -335,6 +340,13 @@ public protocol Forge: Sendable {
     func updateBranch(of pull: ForgePullRequest, expectedHeadSHA: String) async throws
     /// Mark a draft ready for review.
     func markReady(_ pull: ForgePullRequest) async throws
+
+    /// Where a branch stands. Pass nil for the repository's default branch.
+    func branchStatus(in repo: ForgeRepo, branch: String?) async throws -> ForgeBranchStatus
+    /// Rebase onto another branch, or the default branch when `onto` is nil.
+    /// The branch must still be at `expectedHeadSHA`.
+    func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String?,
+                      expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult
 }
 
 extension Forge {
@@ -395,6 +407,15 @@ extension Forge {
 
     public func updateBranch(of pull: ForgePullRequest, expectedHeadSHA: String) async throws {
         let _: Void = try refuse("update a pull request's branch")
+    }
+
+    public func branchStatus(in repo: ForgeRepo, branch: String? = nil) async throws -> ForgeBranchStatus {
+        try refuse("show repository branch status")
+    }
+
+    public func rebaseBranch(in repo: ForgeRepo, branch: String, onto: String? = nil,
+                             expectedHeadSHA: String) async throws -> ForgeBranchRebaseResult {
+        try refuse("rebase a branch")
     }
 
     public func markReady(_ pull: ForgePullRequest) async throws {
