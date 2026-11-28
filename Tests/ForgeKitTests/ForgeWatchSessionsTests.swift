@@ -82,7 +82,7 @@ final class ForgeWatchSessionsTests: XCTestCase {
 
 // Stand in for an app that supplies a session read alongside its usual GitHub calls.
 extension ForgeKit.GitHubMappedTransport: ForgeKit.GitHubAgentSessionTransport {
-    func agentSession(_ session: ForgeAgentSession) async throws -> ForgeAgentSession {
+    public func agentSession(_ session: ForgeAgentSession) async throws -> ForgeAgentSession {
         guard let http = base as? GitHubHTTPTransport else { throw ForgeError.invalidResponse }
         return try await http.get("fixture/agent-sessions/\(session.sessionID)", as: ForgeAgentSession.self)
     }
