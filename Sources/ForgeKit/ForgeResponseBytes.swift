@@ -74,11 +74,16 @@ extension URLSession {
                               redirects: any URLSessionTaskDelegate) async throws -> ForgeBoundedResponse {
         let (stream, continuation) = AsyncThrowingStream<ForgeBoundedResponse, Error>.makeStream()
         let reader = ForgeBoundedReader(limit: limit, redirects: redirects, continuation: continuation)
+        let configuration = self.configuration
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: configuration, delegate: reader, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        defer { session.finishTasksAndInvalidate() }
 
         let task = session.dataTask(with: request)
-        continuation.onTermination = { _ in task.cancel() }
+        continuation.onTermination = { termination in
+            if case .cancelled = termination { task.cancel() }
+        }
         task.resume()
 
         var results = stream.makeAsyncIterator()
@@ -124,6 +129,7 @@ private final class ForgeBoundedReader: NSObject, URLSessionDataDelegate, @unche
         if chunk.count > remaining || (data.count == bodyLimit
             && (ForgeBoundedResponse.contentLength(http) ?? 0) > bodyLimit) {
             finish(http, truncated: true)
+            dataTask.cancel()
         }
     }
 
