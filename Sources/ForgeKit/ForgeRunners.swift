@@ -85,7 +85,7 @@ public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
     public let isBusy: Bool
     public let lastSeenAt: Date?
     public let version: String?
-    /// GitHub's `os`; gitboy's `host` (the machine name it reports).
+    /// GitHub's `os`; gitboy's `host.os` or legacy `host` string.
     public let os: String?
     public let capacity: Int?
     public let isEphemeral: Bool

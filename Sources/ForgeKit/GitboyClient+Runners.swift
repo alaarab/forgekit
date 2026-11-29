@@ -33,6 +33,10 @@ struct GitboyRunnerJobDTO: Decodable, Sendable {
 /// One fleet row (listRunnerFleet). The PATCH answer is the same shape minus
 /// `busy`/`current_jobs`, so every field has to be optional.
 struct GitboyRunnerDTO: Decodable, Sendable {
+    private struct HostTelemetry: Decodable {
+        let os: String?
+    }
+
     let id: String?
     let name: String?
     let labels: [String]?
@@ -40,7 +44,7 @@ struct GitboyRunnerDTO: Decodable, Sendable {
     let lastSeenAt: String?
     let version: String?
     let capacity: Int?
-    let host: String?
+    let os: String?
     let ephemeral: Bool?
     let busy: Bool?
     let currentJobs: [GitboyRunnerJobDTO]?
@@ -73,7 +77,8 @@ struct GitboyRunnerDTO: Decodable, Sendable {
         lastSeenAt = c.lenient(.lastSeenAt)
         version = c.lenient(.version)
         capacity = c.lenient(.capacity)
-        host = c.lenient(.host)
+        let telemetry: HostTelemetry? = c.lenient(.host)
+        os = telemetry?.os ?? c.lenient(.host)
         ephemeral = c.lenient(.ephemeral)
         busy = c.lenient(.busy)
         currentJobs = c.lenient(.currentJobs)
@@ -146,7 +151,7 @@ struct GitboyRunnerMapping {
             isBusy: dto.busy ?? previous?.isBusy ?? !jobs.isEmpty,
             lastSeenAt: lastSeen,
             version: Self.nonEmpty(dto.version) ?? previous?.version,
-            os: Self.nonEmpty(dto.host) ?? previous?.os,
+            os: Self.nonEmpty(dto.os) ?? previous?.os,
             capacity: dto.capacity ?? previous?.capacity,
             isEphemeral: dto.ephemeral ?? previous?.isEphemeral ?? false,
             currentJobs: jobs,
