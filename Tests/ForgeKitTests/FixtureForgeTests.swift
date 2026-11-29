@@ -101,6 +101,22 @@ final class FixtureForgeTests: XCTestCase {
         XCTAssertEqual(detail.issue.assignees, ["casey"])
     }
 
+    func testWatchReportsRunMutationsAndFinishesOnCancel() async throws {
+        let forge: any Forge = FixtureForge()
+        let repo = try await repository(on: forge)
+        let page = try await forge.runs(in: repo, branch: nil, cursor: nil)
+        let run = try XCTUnwrap(page.items.first { $0.status == .running })
+        var updates = forge.watch(run).makeAsyncIterator()
+
+        let initial = try await updates.next()
+        XCTAssertEqual(initial?.run.status, .running)
+        try await forge.perform(.cancel, on: run)
+        let canceled = try await updates.next()
+        XCTAssertEqual(canceled?.run.status, .canceled)
+        let end = try await updates.next()
+        XCTAssertNil(end)
+    }
+
     private func repository(on forge: any Forge) async throws -> ForgeRepo {
         let page = try await forge.repos(cursor: nil, query: "trail-notes")
         let repo = try XCTUnwrap(page.items.first)

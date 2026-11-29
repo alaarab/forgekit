@@ -283,7 +283,8 @@ Use `FixtureForge()` for the built-in sample or pass your own
 `FixtureForge.Data`. To demo a specific host, pass its `host` and
 `capabilities` (for example, `.github` for both). The default enables all
 features, and log streams replay stored output and finish with the job's
-current status.
+current status. Run and agent-session watches also follow mutations made in
+the fixture.
 
 ## Pin an exact version
 
