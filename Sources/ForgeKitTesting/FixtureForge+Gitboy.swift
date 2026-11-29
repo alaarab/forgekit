@@ -14,14 +14,17 @@ extension FixtureForge {
         try await access(.canRebaseBranch, "rebase a branch") { data in
             let result = try Self.requireValue(data.rebases[repo.id]?[branch])
             let old = data.branchStatuses[repo.id]?[branch]
-            guard (old?.sha ?? result.oldSHA) == expectedHeadSHA,
-                  result.oldSHA == expectedHeadSHA else { throw ForgeError.conflict("The branch head changed. Reload before rebasing.") }
+            let branchSHA = data.code[repo.id]?.branches.first { $0.name == branch }?.sha
+            guard (old?.sha ?? branchSHA ?? result.oldSHA) == expectedHeadSHA,
+                  result.oldSHA == expectedHeadSHA else {
+                throw ForgeError.conflict("The branch head changed. Reload before rebasing.")
+            }
             if let ontoStatus = data.branchStatuses[repo.id]?[onto ?? repo.defaultBranch],
                ontoStatus.sha != result.ontoSHA { throw ForgeError.notFound }
             if let old, !result.wasUpToDate {
                 data.branchStatuses[repo.id]?[branch] = .init(
                     branch: branch, sha: result.newSHA, subject: old.subject, defaultBranch: old.defaultBranch,
-                    ahead: result.commits, behind: 0, pullRequest: nil, pipeline: nil, isProtected: old.isProtected)
+                    ahead: result.commits, behind: 0, pullRequest: old.pullRequest, isProtected: old.isProtected)
             }
             if var code = data.code[repo.id], let index = code.branches.firstIndex(where: { $0.name == branch }) {
                 let old = code.branches[index]
