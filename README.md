@@ -317,7 +317,6 @@ point an app at a branch or a local checkout.
 Package.swift
 Sources/ForgeKit/       forge models, GitHub transport, gitboy client
 Sources/ForgeUI/        rendering core and SwiftUI views
-
 Sources/ForgeKitTesting/ in-memory forge and sample data
 Tests/ForgeKitTests/    forge tests
 Tests/ForgeUITests/     rendering core tests
