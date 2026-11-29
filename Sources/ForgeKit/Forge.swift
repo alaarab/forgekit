@@ -221,13 +221,18 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Browse repository files, refs and commit history.
     public static let codeBrowsing  = ForgeCapabilities(rawValue: 1 << 24)
 
+    /// Follow an agent session until it finishes.
+    public static let watchAgentSessions = ForgeCapabilities(rawValue: 1 << 25)
+    /// Follow a CI run until it finishes.
+    public static let watchRuns = ForgeCapabilities(rawValue: 1 << 26)
+
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
         .issues, .pipelines, .rerunWholeRun, .retryFailed, .runners,
         .pullRequests, .pullComments, .pullDiffs,
         .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage, .notifications,
-        .codeBrowsing,
+        .codeBrowsing, .watchRuns,
     ]
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
@@ -235,7 +240,7 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
         .pullComments, .pullDiffs, .agentSessions,
         .hasBranchStatus, .canRebaseBranch, .canTestSnapshots, .canBatchReads,
         .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage, .notifications,
-        .codeBrowsing,
+        .codeBrowsing, .watchRuns, .watchAgentSessions,
     ]
 }
 
@@ -431,6 +436,11 @@ public protocol Forge: Sendable {
     func commits(in repo: ForgeRepo, ref: String?, path: String?, cursor: String?) async throws -> ForgePage<ForgeCommit>
     /// Read a commit and its diff.
     func commit(in repo: ForgeRepo, sha: String) async throws -> ForgeCommitDetail
+
+    /// Yields the current run detail and subsequent changes through completion.
+    func watch(_ run: ForgeRun) -> AsyncThrowingStream<ForgeRunDetail, Error>
+    /// Yields the current agent session and subsequent changes through completion.
+    func watch(_ session: ForgeAgentSession) -> AsyncThrowingStream<ForgeAgentSession, Error>
 }
 
 extension Forge {
@@ -526,6 +536,18 @@ extension Forge {
 
     public func cancel(_ session: ForgeAgentSession) async throws -> ForgeAgentSession {
         try refuse("cancel an agent session")
+    }
+
+    public func watch(_ run: ForgeRun) -> AsyncThrowingStream<ForgeRunDetail, Error> {
+        AsyncThrowingStream {
+            $0.finish(throwing: ForgeError.server(status: 0, message: "This host can't watch runs."))
+        }
+    }
+
+    public func watch(_ session: ForgeAgentSession) -> AsyncThrowingStream<ForgeAgentSession, Error> {
+        AsyncThrowingStream {
+            $0.finish(throwing: ForgeError.server(status: 0, message: "This host can't watch agent sessions."))
+        }
     }
 
     public func workflows(in repo: ForgeRepo, ref: String?) async throws -> [ForgeWorkflow] {

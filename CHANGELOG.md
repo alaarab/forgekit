@@ -10,6 +10,12 @@
 - Share gitboy and GitHub response fixtures between Swift and Kotlin tests.
 - Check gitboy response shapes and client-facing error messages in CI with
   the contract checker, using a live instance or recorded answers.
+- Watch CI runs through completion with `Forge.watch(run)`. gitboy streams
+  pipeline events with reconnect, and GitHub and Linux poll with backoff.
+- Watch agent sessions with `Forge.watch(session)` on gitboy and on GitHub
+  adapters that supply a session read.
+- `ForgePagedList` merges pages by ID and keeps later pages when the first
+  page is refreshed.
 - Save multiple credentials on one host, select a default account, and remove
   accounts individually.
 - Configure Keychain protection with `ForgeKeychainAccessibility`. Saving an
