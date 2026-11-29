@@ -3,8 +3,8 @@ import Foundation
 import Security
 #endif
 
-/// Keychain storage for saved forge accounts. Stores using the same service
-/// share credentials. Platforms without Security use an in-memory fallback.
+/// Keychain storage for saved forge accounts. Apps can share a service by using
+/// the same entitled access group. Platforms without Security use in-memory storage.
 public struct ForgeKeychainCredentialStore: AccountCredentialStoring {
     public static let `default` = ForgeKeychainCredentialStore()
     /// The service used by Phren for iPhone.
@@ -12,6 +12,7 @@ public struct ForgeKeychainCredentialStore: AccountCredentialStoring {
 
     public let service: String
     public let accessibility: ForgeKeychainAccessibility
+    public let accessGroup: String?
     let accountStore: AccountCredentialStore
 
     @available(*, deprecated, message: "Use save(_:for:) to select an account.")
@@ -28,17 +29,24 @@ public struct ForgeKeychainCredentialStore: AccountCredentialStoring {
     @available(*, deprecated, message: "Use allAccounts() to list saved accounts.")
     public func storedHosts() -> [ForgeHost] { accountStore.hosts() }
 
+    /// Pass the fully qualified private access group to migrate existing items.
+    /// Pass `legacyService` if the private store used a different service name.
     public init(service: String = ForgeKeychainCredentialStore.defaultService,
-                accessibility: ForgeKeychainAccessibility = .afterFirstUnlockThisDeviceOnly) {
+                accessibility: ForgeKeychainAccessibility = .afterFirstUnlockThisDeviceOnly,
+                accessGroup: String? = nil, legacyAccessGroup: String? = nil, legacyService: String? = nil) {
 #if canImport(Security)
-        self.init(service: service, accessibility: accessibility, keychain: SystemCredentialKeychain())
+        self.init(service: service, accessibility: accessibility, accessGroup: accessGroup,
+                  legacyAccessGroup: legacyAccessGroup, legacyService: legacyService,
+                  keychain: SystemCredentialKeychain())
 #else
         self.service = service
         self.accessibility = accessibility
+        self.accessGroup = accessGroup
+        let namespace = MemoryNamespace(service: service, accessGroup: accessGroup)
         let backend = Self.memoryLock.withLock {
-            if let existing = Self.memoryServices[service] { return existing }
+            if let existing = Self.memoryServices[namespace] { return existing }
             let backend = MemoryCredentialItems()
-            Self.memoryServices[service] = backend
+            Self.memoryServices[namespace] = backend
             return backend
         }
         accountStore = AccountCredentialStore(backend: backend, accessibility: accessibility)
@@ -46,15 +54,32 @@ public struct ForgeKeychainCredentialStore: AccountCredentialStoring {
     }
 
 #if canImport(Security)
-    init(service: String, accessibility: ForgeKeychainAccessibility, keychain: any CredentialKeychain) {
+    init(service: String, accessibility: ForgeKeychainAccessibility, accessGroup: String? = nil,
+         legacyAccessGroup: String? = nil, legacyService: String? = nil, keychain: any CredentialKeychain) {
         self.service = service
         self.accessibility = accessibility
-        accountStore = AccountCredentialStore(backend: KeychainCredentialItems(service: service, keychain: keychain),
-                                              accessibility: accessibility)
+        self.accessGroup = accessGroup
+        let destination = KeychainCredentialItems(service: service, accessGroup: accessGroup, keychain: keychain)
+        if let accessGroup, let legacyAccessGroup,
+           legacyAccessGroup != accessGroup || (legacyService ?? service) != service {
+            let source = KeychainCredentialItems(service: legacyService ?? service,
+                                                 accessGroup: legacyAccessGroup, keychain: keychain)
+            accountStore = AccountCredentialStore(backend: MigratingKeychainItems(destination: destination,
+                                                                                  source: source,
+                                                                                  accessibility: accessibility),
+                                                  accessibility: accessibility)
+        } else {
+            accountStore = AccountCredentialStore(backend: destination, accessibility: accessibility)
+        }
     }
 #else
+    private struct MemoryNamespace: Hashable {
+        let service: String
+        let accessGroup: String?
+    }
+
     private static let memoryLock = NSLock()
-    private static var memoryServices: [String: MemoryCredentialItems] = [:]
+    private static var memoryServices: [MemoryNamespace: MemoryCredentialItems] = [:]
 #endif
 }
 
@@ -82,6 +107,7 @@ private struct SystemCredentialKeychain: CredentialKeychain {
 
 private struct KeychainCredentialItems: CredentialItems {
     let service: String
+    let accessGroup: String?
     let keychain: any CredentialKeychain
 
     func list(legacy: Bool) throws -> [CredentialItem] {
@@ -159,7 +185,8 @@ private struct KeychainCredentialItems: CredentialItems {
             kSecAttrService as String: service,
         ]
         // Older macOS releases of ForgeKit used the file-based Keychain.
-        if !legacy { query[kSecUseDataProtectionKeychain as String] = true }
+        if !legacy || accessGroup != nil { query[kSecUseDataProtectionKeychain as String] = true }
+        if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
         return query
     }
 
@@ -181,6 +208,69 @@ private struct KeychainCredentialItems: CredentialItems {
         guard status == errSecSuccess else {
             throw ForgeError.validation("Keychain \(operation) failed (\(status)).")
         }
+    }
+}
+
+/// Runs under the account store's lock. Keychain add is atomic across apps, so
+/// a second app racing to migrate an account can only fill an empty slot.
+private struct MigratingKeychainItems: CredentialItems {
+    let destination: KeychainCredentialItems
+    let source: KeychainCredentialItems
+    let accessibility: ForgeKeychainAccessibility
+
+    func list(legacy: Bool) throws -> [CredentialItem] {
+        let privateItems = (try? source.list(legacy: legacy)) ?? []
+        do {
+            let sharedItems = try destination.list(legacy: legacy)
+            let sharedKeys = Set(sharedItems.map(\.key))
+            return sharedItems + privateItems.filter { !sharedKeys.contains($0.key) }
+        } catch {
+            guard !privateItems.isEmpty else { throw error }
+            return privateItems
+        }
+    }
+
+    func read(_ key: String) -> ForgeCredentialStore.ReadResult {
+        let shared = destination.read(key)
+        if case .found = shared { return shared }
+
+        let original = source.read(key)
+        guard case .found(let credential) = original else {
+            return shared == .missing ? original : shared
+        }
+        // The account store handles the old host-only format and removes it
+        // after the account-keyed destination is readable.
+        guard shared == .missing, key.contains("|") else { return original }
+        guard let item = (try? source.list(legacy: false))?.first(where: { $0.key == key }),
+              let account = item.account, credential.host == account.host,
+              credential.user == nil || ForgeAccountID(credential) == account else { return original }
+
+        do {
+            _ = try destination.add(item, credential: credential, accessibility: accessibility)
+            let written = destination.read(key)
+            guard case .found(let saved) = written, saved.host == account.host,
+                  saved.user == nil || ForgeAccountID(saved) == account else { return original }
+            try? source.delete(key)
+            return written
+        } catch {
+            return original
+        }
+    }
+
+    func add(_ item: CredentialItem, credential: ForgeCredential,
+             accessibility: ForgeKeychainAccessibility) throws -> Bool {
+        try destination.add(item, credential: credential, accessibility: accessibility)
+    }
+
+    func update(_ item: CredentialItem, credential: ForgeCredential?,
+                accessibility: ForgeKeychainAccessibility) throws -> Bool {
+        if credential == nil { _ = read(item.key) }
+        return try destination.update(item, credential: credential, accessibility: accessibility)
+    }
+
+    func delete(_ key: String) throws {
+        try source.delete(key)
+        try destination.delete(key)
     }
 }
 #endif
