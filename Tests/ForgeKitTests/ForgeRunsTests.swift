@@ -370,3 +370,137 @@ extension ForgeRunsTests {
         }
     }
 }
+
+// MARK: - Watch
+
+extension ForgeRunsTests {
+    #if !os(Linux)
+    private var eventsRoute: String { "repos/octo/app/pipelines/7/events" }
+
+    func testWatchResumesAfterTimeoutAndKeepsJobsAcrossPipelineEvents() async throws {
+        StubURLProtocol.stub(eventsRoute, status: 200, headers: ["Content-Type": "text/event-stream"], body: """
+        : connected
+
+        event: pipeline
+        id: initial
+        data: {"iid":7,"status":"running","jobs":[{"id":"build-1","name":"Build","status":"queued"}]}
+
+        event: done
+        data: {"status":"timeout"}
+        """)
+        StubURLProtocol.stub(eventsRoute, status: 200, headers: ["Content-Type": "text/event-stream"], body: """
+        : connected
+
+        event: job
+        data: {"id":"build-1","name":"Build","status":"success"}
+
+        event: pipeline
+        id: complete
+        data: {"iid":7,"status":"success"}
+
+        event: done
+        data: {"status":"success"}
+        """)
+
+        var details: [ForgeRunDetail] = []
+        let client = makeGitboy()
+        for try await detail in client.watch(makeRun(), poller: ForgePoller(sleep: { _ in })) {
+            details.append(detail)
+        }
+
+        XCTAssertEqual(details.map(\.run.status), [.running, .running, .success])
+        XCTAssertEqual(details.map { $0.jobs.map(\.status) }, [[.queued], [.success], [.success]])
+        XCTAssertEqual(details.last?.jobs.first?.run, details.last?.run)
+        XCTAssertEqual(StubURLProtocol.requests.map(\.url), Array(repeating:
+            "https://gitboy.example.com/api/v1/\(eventsRoute)", count: 2))
+        let headers = StubURLProtocol.headers.map { request in
+            Dictionary(uniqueKeysWithValues: request.map { ($0.key.lowercased(), $0.value) })
+        }
+        XCTAssertEqual(headers.first?["accept"], "text/event-stream")
+        XCTAssertEqual(headers.first?["authorization"], "Bearer test-token")
+        XCTAssertNil(headers.first?["last-event-id"])
+        XCTAssertEqual(headers.last?["last-event-id"], "initial")
+    }
+
+    func testWatchFallsBackToPollingWhenEventsEndpointIsMissing() async throws {
+        StubURLProtocol.stub(eventsRoute, status: 404, body: "")
+        StubURLProtocol.stub("repos/octo/app/pipelines/7", status: 200,
+                             body: pipelineRow(iid: 7, status: "success"))
+
+        var statuses: [ForgeRunStatus] = []
+        for try await detail in makeGitboy().watch(makeRun(), poller: ForgePoller(sleep: { _ in })) {
+            statuses.append(detail.run.status)
+        }
+
+        XCTAssertEqual(statuses, [.success])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    func testWatchRefusalsEndWithoutReconnect() async throws {
+        let cases: [(Int, String, ForgeError)] = [
+            (200, "event: done\ndata: {\"status\":\"access_revoked\"}", .unauthorized("Access to this pipeline was revoked.")),
+            (200, "event: done\ndata: {\"status\":\"deleted\"}", .notFound),
+            (401, #"{"error":"Signed out."}"#, .unauthorized("Signed out.")),
+        ]
+        for (status, body, expected) in cases {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub(eventsRoute, status: status, body: body)
+            do {
+                for try await _ in makeGitboy().watch(makeRun(), poller: ForgePoller(sleep: { _ in })) {
+                    XCTFail("A refused watch should not yield a state.")
+                }
+                XCTFail("A refused watch should throw.")
+            } catch {
+                XCTAssertEqual(error as? ForgeError, expected)
+            }
+            XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        }
+    }
+
+    func testWatchReconnectsAfterEOFWithTheLastEventID() async throws {
+        StubURLProtocol.stub(eventsRoute, status: 200, body: """
+        event: pipeline
+        id: state-a
+        data: {"iid":7,"status":"running","jobs":[]}
+
+        event: job
+        data: {"id":"partial","name":"Incomplete update","status":"queued"}
+
+        event: pipeline
+        id: incomplete
+        data: {"iid":
+        """)
+        StubURLProtocol.stub(eventsRoute, status: 200, body: """
+        event: pipeline
+        id: state-b
+        data: {"iid":7,"status":"canceled","jobs":[]}
+
+        event: done
+        data: {"status":"canceled"}
+        """)
+
+        var statuses: [ForgeRunStatus] = []
+        for try await detail in makeGitboy().watch(makeRun(), poller: ForgePoller(sleep: { _ in })) {
+            statuses.append(detail.run.status)
+        }
+        XCTAssertEqual(statuses, [.running, .canceled])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+        let resume = StubURLProtocol.headers.last?.first { $0.key.lowercased() == "last-event-id" }
+        XCTAssertEqual(resume?.value, "state-a")
+    }
+    #else
+    func testWatchPollsRunDetailWhenStreamingBytesAreUnavailable() async throws {
+        let route = "repos/octo/app/pipelines/7"
+        for status in ["running", "success"] {
+            StubURLProtocol.stub(route, status: 200, body: pipelineRow(iid: 7, status: status))
+        }
+        var statuses: [ForgeRunStatus] = []
+        for try await detail in makeGitboy().watch(makeRun(), poller: ForgePoller(sleep: { _ in })) {
+            statuses.append(detail.run.status)
+        }
+        XCTAssertEqual(statuses, [.running, .success])
+        XCTAssertEqual(StubURLProtocol.requests.map(\.url), Array(repeating:
+            "https://gitboy.example.com/api/v1/\(route)", count: 2))
+    }
+    #endif
+}

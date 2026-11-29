@@ -14,11 +14,11 @@ editing the title and body, replacing labels and assignees, listing repository
 labels, and adding or removing reactions. Both also support pull requests
 (detail, reviews, checks, merge, merge when green, update branch, conversation,
 diff), directory trees, file previews, READMEs, branches, tags, commit history
-and diffs, CI runs, jobs and logs, starting a run, runners, and
+and diffs, CI runs, jobs and logs, starting and watching runs, runners, and
 notifications (paged inbox, mark one or all as read, watch or unwatch a
 repository).
-gitboy adds live logs over SSE, pausing runners, and agent sessions (sending
-an issue to an agent on one of your computers). On gitboy 0.2.0, ForgeKit
+gitboy adds live logs over SSE, pausing runners, and starting and watching
+agent sessions on your computers. On gitboy 0.2.0, ForgeKit
 also reads branch status and runner load and hold details, rebases branches,
 tests working-tree snapshots in CI, and batches API reads.
 `forge.capabilities` says what a host can do, so a screen shows or hides a
@@ -238,6 +238,27 @@ Run `node scripts/check-contract.mjs --self-test` with Node 20 or newer. gitboy
 CI can check responses from a seeded instance with `--base-url` or from saved
 answers with `--offline`. The checker compares required paths and JSON types
 and reports which fields or matched error messages changed.
+
+## Watch runs and agent sessions
+
+`forge.watch(run)` yields the current run detail, including jobs, and then each
+change through completion. gitboy streams pipeline events on Apple platforms.
+GitHub and gitboy on Linux poll with backoff and wait out rate limits.
+
+```swift
+for try await detail in forge.watch(run) {
+    render(detail)
+}
+```
+
+`forge.watch(session)` follows the same pattern for agent sessions. Check
+`.watchAgentSessions` before offering it. GitHub apps can supply a session read
+by conforming their adapter to `GitHubAgentSessionTransport`. Cancel the
+consumer's task to stop the underlying work.
+
+For paginated lists, append each `ForgePage` to a `ForgePagedList` and use its
+`nextCursor` to fetch more. Refresh with the first page to update the top of the
+list while keeping later pages. Items are deduplicated by ID.
 
 ## Demo mode and UI tests
 

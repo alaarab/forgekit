@@ -353,3 +353,87 @@ extension ForgeGitHubRunsTests {
         XCTAssertLessThan(text.utf8.count, body.utf8.count)
     }
 }
+
+// MARK: - Watch
+
+extension ForgeGitHubRunsTests {
+    func testWatchBacksOffUntilRateLimitResetAndYieldsOnlyChanges() async throws {
+        let route = "actions/runs/77"
+        let clock = Date(timeIntervalSince1970: 1_800_000_000)
+        for status in ["queued", "queued", "in_progress"] {
+            StubURLProtocol.stub(route, status: 200, body: runJSON(id: 77, status: status))
+            StubURLProtocol.stub(route + "/jobs", status: 200, body: jobsPage([]))
+        }
+        StubURLProtocol.stub(route, status: 429, headers: [
+            "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000120",
+        ])
+        StubURLProtocol.stub(route, status: 200,
+                             body: runJSON(id: 77, status: "completed", conclusion: "success"))
+        StubURLProtocol.stub(route + "/jobs", status: 200, body: jobsPage([]))
+
+        let sleeps = WatchSleeps()
+        let poller = ForgePoller(now: { clock }, sleep: { await sleeps.record($0) })
+        var statuses: [ForgeRunStatus] = []
+        for try await detail in makeForge().watch(run(), poller: poller) {
+            statuses.append(detail.run.status)
+        }
+
+        XCTAssertEqual(statuses, [.queued, .running, .success])
+        let delays = await sleeps.delays
+        XCTAssertEqual(delays, [3, 6, 3, 120])
+        XCTAssertEqual(StubURLProtocol.requests.count, 9)
+    }
+
+    func testCancelingTheConsumerCancelsThePollDelay() async throws {
+        StubURLProtocol.stub("actions/runs/77", status: 200, body: runJSON(id: 77, status: "queued"))
+        StubURLProtocol.stub("actions/runs/77/jobs", status: 200, body: jobsPage([]))
+        let sleeping = expectation(description: "A poll delay starts")
+        let cancelled = expectation(description: "The poll delay is cancelled")
+        let poller = ForgePoller(sleep: { _ in
+            sleeping.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch is CancellationError {
+                cancelled.fulfill()
+                throw CancellationError()
+            }
+        })
+        let updates = makeForge().watch(run(), poller: poller)
+        let consumer = Task {
+            for try await _ in updates {}
+        }
+        await fulfillment(of: [sleeping], timeout: 5)
+        consumer.cancel()
+        await fulfillment(of: [cancelled], timeout: 5)
+        try await consumer.value
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    func testSigningOutEndsAnActiveRunWatch() async throws {
+        StubURLProtocol.stub("actions/runs/77", status: 200, body: runJSON(id: 77, status: "queued"))
+        StubURLProtocol.stub("actions/runs/77/jobs", status: 200, body: jobsPage([]))
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "test-token")
+        let forge = GitHubForge(client: transport)
+        var updates = forge.watch(run()).makeAsyncIterator()
+        let first = try await updates.next()
+        XCTAssertEqual(first?.run.status, .queued)
+
+        await transport.setToken(nil)
+
+        do {
+            _ = try await updates.next()
+            XCTFail("The watch should end with a sign-out error.")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .notSignedIn)
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+}
+
+private actor WatchSleeps {
+    private(set) var delays: [TimeInterval] = []
+
+    func record(_ delay: TimeInterval) {
+        delays.append(delay)
+    }
+}

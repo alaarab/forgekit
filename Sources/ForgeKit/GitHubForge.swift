@@ -29,6 +29,9 @@ public struct GitHubForge: Forge {
         if !(client is any GitHubPullAutomationTransport) {
             capabilities.subtract([.autoMerge, .updateBranch, .markReady])
         }
+        if client is any GitHubAgentSessionTransport {
+            capabilities.insert(.watchAgentSessions)
+        }
         if !(client is any GitHubIssueTriageTransport) {
             capabilities.remove(.issueTriage)
         }
@@ -39,6 +42,22 @@ public struct GitHubForge: Forge {
             capabilities.remove(.codeBrowsing)
         }
         self.capabilities = capabilities
+    }
+
+    func pollWatch<State: Equatable & Sendable>(
+        using poller: ForgePoller,
+        finished: @escaping @Sendable (State) -> Bool,
+        read: @escaping @Sendable () async throws -> State
+    ) -> AsyncThrowingStream<State, Error> {
+        ForgeWatchers.stream { continuation in
+            if let transport = base as? GitHubHTTPTransport {
+                try await transport.withWatch(continuation) {
+                    try await poller.poll(into: continuation, finished: finished, read: read)
+                }
+            } else {
+                try await poller.poll(into: continuation, finished: finished, read: read)
+            }
+        }
     }
 
     /// Runs requests made on `base` directly and rethrows what they fail with
