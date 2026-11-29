@@ -55,7 +55,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.0'
-      - name: Test Kotlin fixtures
-        run: gradle -p kotlin test
+      - name: Install Android SDK Platform 37
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"'
+      - name: Build Android library and test Kotlin fixtures
+        working-directory: kotlin
+        run: ./gradlew assembleRelease testDebugUnitTest publishReleasePublicationToMavenLocal

@@ -1,12 +1,59 @@
-# ForgeKit for Kotlin
+# ForgeKit for Android
 
-The Kotlin fixture tests read the same root [Fixtures](../Fixtures/README.md)
-as Swift and gitboy CI. They check Kotlin deserialization against the shared
-expected user and runner/computer models. The Android client is planned for
-Phase 3.
+ForgeKit provides a coroutine-based client for GitHub and self-hosted gitboy.
+It requires Android API 26 or newer. Create a client from a personal token or
+from a gitboy device-flow credential.
 
-Run the fixture tests with JDK 21 and Gradle 9.3:
+From this checkout, use JDK 21 and Android SDK Platform 37 to build and install
+the versioned AAR and Maven metadata in your local Maven repository.
 
 ```sh
-gradle -p kotlin test
+cd kotlin
+./gradlew assembleRelease testDebugUnitTest
+./gradlew publishReleasePublicationToMavenLocal
 ```
+
+Add `mavenLocal()` to the app's dependency repositories and pin the library
+version in the app module.
+
+```kotlin
+dependencies {
+    implementation("dev.gitboy:forgekit:0.1.0")
+}
+```
+
+The app owns sign-in UI and account selection. A gitboy app requests a device
+code, displays the user code and opens the validated verification URL, then
+calls `waitForAuthorization` from a cancellable coroutine. Add `write:user`
+to the requested scopes when the app lets users mark notifications as read
+or watch repositories.
+
+```kotlin
+val host = ForgeHost.gitboy("gitboy.example.com")
+val flow = GitboyDeviceFlow(host, clientName = "My Android app")
+val code = flow.requestCode()
+// Show code.userCode and open code.verificationURIComplete ?: code.verificationURI.
+when (val result = flow.waitForAuthorization(code)) {
+    is GitboyDeviceFlow.PollState.Authorized -> {
+        val store = AndroidKeystoreCredentialStore(context)
+        store.save(result.credential)
+        val forge: Forge = ForgeClient(result.credential)
+        val repositories = forge.repos()
+    }
+    else -> { /* Update the sign-in UI for expiry or denial. */ }
+}
+```
+
+For GitHub, construct a `ForgeCredential` with `ForgeHost.github` and a token
+supplied by your app. The Keystore-backed store supports multiple accounts and
+keeps encrypted credentials in the app's no-backup directory. `ForgeClient`
+captures one credential, so create a new client when changing accounts.
+
+Use `Forge.capabilities` to decide which controls to show. Repository lists,
+runners, workflows and runs, pull requests, issues, and notifications use
+provider-neutral models. Pull request and issue operations are read-only in
+this version. Pass `ForgePage.next` back as the next cursor. Timestamps and
+web URLs are represented as ISO 8601 strings and HTTP(S) URL strings.
+
+The JVM unit tests exercise the production client against the same root
+[contract fixtures](../Fixtures/README.md) used by Swift and gitboy CI.
