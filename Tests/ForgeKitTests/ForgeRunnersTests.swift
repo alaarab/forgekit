@@ -69,7 +69,7 @@ extension ForgeRunnersTests {
         XCTAssertTrue(runner.isBusy)
         XCTAssertEqual(runner.version, "1.2.0")
         XCTAssertEqual(runner.capacity, 4)
-        XCTAssertEqual(runner.os, "mini.local")
+        XCTAssertEqual(runner.os, "darwin")
         XCTAssertFalse(runner.isEphemeral)
         XCTAssertEqual(runner.currentJobs, [gitboyJob()])
         XCTAssertEqual(runner.lastSeenAt, ISO8601Dates.parse("2026-11-03T11:59:30Z"))
@@ -77,6 +77,15 @@ extension ForgeRunnersTests {
         XCTAssertEqual(StubURLProtocol.requests.last?.method, "GET")
         XCTAssertEqual(StubURLProtocol.requests.last?.url,
                        "https://gitboy.example.com/api/v1/user/runners")
+    }
+
+    func testGitboyRunnerListAcceptsLegacyHostString() async throws {
+        StubURLProtocol.stub("user/runners", status: 200,
+                             body: #"[{"id":"r1","host":"mini.local"}]"#)
+
+        let runners = try await makeGitboy().runners(.mine)
+
+        XCTAssertEqual(runners.map(\.os), ["mini.local"])
     }
 
     func testGitboyOnlineWindowReadsTheInjectedClock() throws {

@@ -17,7 +17,12 @@
         "last_seen_at": "2026-11-03T11:59:30Z",
         "version": "1.2.0",
         "capacity": 4,
-        "host": "mini.local",
+        "host": {
+          "os": "darwin",
+          "arch": "arm64",
+          "cpus": 8,
+          "memory_total": 17179869184
+        },
         "ephemeral": false,
         "busy": true,
         "agent_harnesses": [
@@ -68,13 +73,17 @@
           "xcode"
         ],
         "capacity": 4,
+        "os": "darwin",
         "isBusy": true,
         "currentJobs": [
           {
             "jobID": "j1",
             "name": "test",
+            "status": "running",
+            "startedAt": "2026-11-03T11:59:00Z",
             "repository": "octo/app",
-            "runNumber": 42
+            "runNumber": 42,
+            "webURL": "https://gitboy.example.com/octo/app/pipelines/42?job=j1"
           }
         ]
       }
@@ -100,16 +109,23 @@
     "$[*].version",
     "$[*].capacity",
     "$[*].host",
+    "$[*].host.os",
     "$[*].ephemeral",
     "$[*].busy",
     "$[*].agent_harnesses",
     "$[*].capabilities",
-    "$[*].current_jobs"
+    "$[*].current_jobs",
+    "$[*].current_jobs[*].id",
+    "$[*].current_jobs[*].name",
+    "$[*].current_jobs[*].status",
+    "$[*].current_jobs[*].started_at",
+    "$[*].current_jobs[*].pipeline_iid",
+    "$[*].current_jobs[*].repository",
+    "$[*].current_jobs[*].html_url"
   ],
   "nullable": [
     "$[*].last_seen_at",
     "$[*].version",
-    "$[*].capacity",
-    "$[*].host"
+    "$[*].capacity"
   ]
 }
