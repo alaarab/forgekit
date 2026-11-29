@@ -1,3 +1,11 @@
+buildscript {
+    // Gradle pins its Kotlin DSL classpath to the embedded annotations JAR.
+    // AGP also brings a newer annotations JAR through ddmlib and layoutlib.
+    configurations.classpath {
+        resolutionStrategy.force("org.jetbrains:annotations:13.0")
+    }
+}
+
 plugins {
     id("com.android.library") version "9.4.1"
     kotlin("plugin.serialization") version "2.4.20"
@@ -9,7 +17,8 @@ version = "0.1.0"
 
 android {
     namespace = "forgekit"
-    compileSdk = 36
+    compileSdk = 37
+    buildToolsVersion = "36.0.0"
 
     defaultConfig {
         minSdk = 26

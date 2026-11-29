@@ -4,7 +4,7 @@ ForgeKit provides a coroutine-based client for GitHub and self-hosted gitboy.
 It requires Android API 26 or newer. Create a client from a personal token or
 from a gitboy device-flow credential.
 
-From this checkout, use JDK 21 and Android SDK Platform 36 to build and install
+From this checkout, use JDK 21 and Android SDK Platform 37 to build and install
 the versioned AAR and Maven metadata in your local Maven repository.
 
 ```sh
