@@ -1,55 +1,234 @@
 package forgekit
 
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.decodeFromJsonElement
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ContractFixtureTest {
-    private val json = ContractFixture.json
-
     @Test
-    fun gitboyRunnerHarnessesProduceTheSharedComputerModel() {
-        val fixture = ContractFixture.load("gitboy/runners")
-        val runners = json.decodeFromJsonElement<List<RunnerRow>>(fixture.response.body)
-        val computers = runners.filter { it.capabilities.agentV1 != false && it.harnesses.isNotEmpty() }
-            .map { Computer(Runner(it.id), it.harnesses) }
-        val expectedComputers = fixture.expected.jsonObject.getValue("computers")
-        fixture.copy(expected = expectedComputers).assertModel(json.encodeToJsonElement(computers))
+    fun deviceFlowUsesTheSharedCodeAndPollStates() = runBlocking {
+        val code = fixture("gitboy/device-code")
+        val flow = GitboyDeviceFlow(transport(gitboy, code), "ForgeKit Test", listOf("read:user"))
+        code.assertModel(forgeJson.encodeToJsonElement(flow.requestCode()))
+        for (name in listOf("authorization-pending", "slow-down", "expired-token", "invalid-grant", "access-denied", "token")) {
+            val record = fixture(if (name == "token") "gitboy/device-token" else "gitboy/device-$name")
+            val poll = GitboyDeviceFlow(transport(gitboy, record), "ForgeKit Test", emptyList())
+            val result = poll.poll("device-1")
+            val json = forgeJsonPoll.encodeToJsonElement<GitboyDeviceFlow.PollState>(result)
+            record.assertModel(json)
+        }
     }
 
     @Test
-    fun githubUserProducesTheSharedUserModel() {
-        val fixture = ContractFixture.load("github/user")
-        val row = json.decodeFromJsonElement<UserRow>(fixture.response.body)
-        fixture.assertModel(json.encodeToJsonElement(User(row.login, row.name, row.avatarURL)))
+    fun authenticatedListsDecodeProviderPagesAndLegacyArrays() = runBlocking {
+        for (host in listOf(gitboy, ForgeHost.github)) {
+            val provider = host.kind.name
+            val user = fixture("$provider/user")
+            val repos = fixture("$provider/repos")
+            val pulls = fixture("$provider/pulls")
+            val issues = fixture("$provider/issues")
+            val runs = fixture(if (host == gitboy) "gitboy/pipelines" else "github/runs")
+            val workflows = fixture("$provider/workflows")
+            val forge = client(host, user, repos, pulls, issues, runs, workflows)
+            val repo = ForgeRepo(host, "octo", "app")
+            user.assertModel(forgeJson.encodeToJsonElement(forge.currentUser()))
+            repos.assertModel(forgeJson.encodeToJsonElement(forge.repos(limit = 3)))
+            pulls.assertModel(forgeJson.encodeToJsonElement(forge.pullRequests(repo, limit = 1)))
+            issues.assertModel(forgeJson.encodeToJsonElement(forge.issues(repo, limit = 2)))
+            runs.assertModel(forgeJson.encodeToJsonElement(forge.runs(repo, limit = 2)))
+            workflows.assertModel(forgeJson.encodeToJsonElement(forge.workflows(repo)))
+        }
+        val search = fixture("github/issue-search")
+        val github = ForgeHost.github
+        search.assertModel(forgeJson.encodeToJsonElement(client(github, search).issues(ForgeRepo(github, "octo", "app"), query = "crash")))
     }
 
-    @Serializable
-    private data class RunnerRow(
-        val id: String,
-        val capabilities: Capabilities,
-        @SerialName("agent_harnesses") val harnesses: List<String>,
-    )
+    @Test
+    fun runnerFleetAndPartialPauseReturnTheSharedModels() = runBlocking {
+        val personal = fixture("gitboy/runners")
+        val organization = fixture("gitboy/org-runners")
+        val repository = fixture("gitboy/repo-runners")
+        val pause = fixture("gitboy/runner-pause")
+        val forge = client(gitboy, personal, organization, repository, pause)
+        val runners = forge.runners(ForgeRunnerScope.Mine)
+        personal.assertModel(buildJsonObject {
+            put("runners", forgeJson.encodeToJsonElement(runners))
+            put("computers", forgeJson.encodeToJsonElement(runners.computers()))
+        })
+        organization.assertModel(forgeJson.encodeToJsonElement(forge.runners(ForgeRunnerScope.Org("acme"))))
+        repository.assertModel(forgeJson.encodeToJsonElement(forge.runners(scope)))
+        val paused = forge.setPaused(true, runners.single())
+        pause.assertModel(forgeJson.encodeToJsonElement(paused))
+        assertEquals(runners.single().currentJobs, paused.currentJobs)
+        val github = fixture("github/runners")
+        github.assertModel(forgeJson.encodeToJsonElement(client(ForgeHost.github, github).runners(scope)))
+    }
 
-    @Serializable
-    private data class Capabilities(@SerialName("agent_v1") val agentV1: Boolean? = null)
+    @Test
+    fun detailRequestsResolveJobsChecksReviewsAndIssueComments() = runBlocking {
+        val repo = ForgeRepo(gitboy, "octo", "app")
+        val run = fixture("gitboy/pipeline")
+        val issue = fixture("gitboy/issue")
+        val comments = fixture("gitboy/issue-comments")
+        val pulls = fixture("gitboy/pull")
+        val checks = fixture("gitboy/pull-pipelines")
+        val diff = fixture("gitboy/pull-diff")
+        val forge = client(gitboy, run, issue, comments, pulls, checks, diff)
+        run.assertModel(forgeJson.encodeToJsonElement(forge.run(repo, "7")))
+        issue.assertModel(forgeJson.encodeToJsonElement(forge.issue(repo, 12)))
+        comments.assertModel(forgeJson.encodeToJsonElement(forge.comments(repo, 12)))
+        pulls.assertModel(forgeJson.encodeToJsonElement(forge.pullRequest(repo, 7)))
+        checks.assertModel(forgeJson.encodeToJsonElement(forge.pullChecks(repo, "head-sha")))
+        diff.assertModel(forgeJson.encodeToJsonElement(forge.pullDiff(repo, 7)))
 
-    @Serializable
-    private data class Runner(val runnerID: String)
+        val github = ForgeHost.github
+        val ghRepo = repo.copy(host = github)
+        val ghRun = fixture("github/run")
+        val ghJobs = fixture("github/run-jobs")
+        val ghIssue = fixture("github/issue")
+        val ghComments = fixture("github/issue-comments")
+        val ghPull = fixture("github/pull")
+        val ghReviews = fixture("github/pull-reviews")
+        val ghChecks = fixture("github/pull-checks")
+        val gh = client(github, ghRun, ghJobs, ghIssue, ghComments, ghPull, ghReviews, ghChecks)
+        val runDetail = gh.run(ghRepo, "77")
+        ghRun.assertModel(forgeJson.encodeToJsonElement(runDetail.run))
+        ghJobs.assertModel(forgeJson.encodeToJsonElement(runDetail.jobs))
+        val issueDetail = gh.issue(ghRepo, 5)
+        ghIssue.assertModel(forgeJson.encodeToJsonElement(issueDetail))
+        ghComments.assertModel(forgeJson.encodeToJsonElement(issueDetail.comments))
+        val pull = gh.pullRequest(ghRepo, 12)
+        ghPull.assertModel(forgeJson.encodeToJsonElement(pull))
+        ghReviews.assertModel(forgeJson.encodeToJsonElement(pull.reviews))
+        ghChecks.assertModel(forgeJson.encodeToJsonElement(pull.checks))
+        val logClient = ForgeClient(ForgeCredential(github, fakeToken), http(github) { request, response ->
+            when (request.url.host) {
+                "api.github.com" -> {
+                    assertEquals("Bearer $fakeToken", request.header("Authorization"))
+                    assertEquals("/repos/octo/app/actions/jobs/903/logs", request.url.encodedPath)
+                    response.code(302).header("Location", "https://logs.example/job").body("".toResponseBody()).build()
+                }
+                "logs.example" -> {
+                    assertNull(request.header("Authorization"))
+                    response.code(200).body("build failed".toResponseBody()).build()
+                }
+                else -> error("Unexpected log origin.")
+            }
+        })
+        assertEquals("build failed", logClient.log(runDetail.jobs.first()))
+    }
 
-    @Serializable
-    private data class Computer(val runner: Runner, val harnesses: List<String>)
+    @Test
+    fun authorizationFailuresRetainTheirTypedMeaning() = runBlocking {
+        val repo = ForgeRepo(gitboy, "octo", "app")
+        val denied = fixture("gitboy/error-sign-in")
+        assertEquals(denied.expected.obj().text("message"),
+            assertFailsWith<ForgeError.Unauthorized> { client(gitboy, denied).currentUser() }.message)
+        val scope = fixture("gitboy/error-issues-scope")
+        assertEquals(scope.expected.obj().text("scope"),
+            assertFailsWith<ForgeError.MissingScope> { client(gitboy, scope).issues(repo) }.scope)
+        val admin = fixture("github/error-runner-admin")
+        assertEquals(admin.expected.obj().text("message"),
+            assertFailsWith<ForgeError.Unauthorized> { client(ForgeHost.github, admin).runners(Companion.scope) }.message)
+    }
 
-    @Serializable
-    private data class UserRow(
-        val login: String,
-        val name: String?,
-        @SerialName("avatar_url") val avatarURL: String?,
-    )
+    @Test
+    fun bearerAndApprovalCodesStayOnTheConfiguredOrigin() = runBlocking {
+        val forge = ForgeClient(ForgeCredential(gitboy, fakeToken), http(gitboy) { request, response ->
+            assertEquals("Bearer $fakeToken", request.header("Authorization"))
+            response.code(302).header("Location", "https://another.example/user").body("".toResponseBody()).build()
+        })
+        assertFailsWith<ForgeError.RedirectRejected> { forge.currentUser() }
 
-    @Serializable
-    private data class User(val login: String, val displayName: String?, val avatarURL: String?)
+        val original = fixture("gitboy/device-code")
+        val body = JsonObject(original.response.body.obj() +
+            ("verification_uri_complete" to kotlinx.serialization.json.JsonPrimitive("https://other.example/device")))
+        val flow = GitboyDeviceFlow(transport(gitboy, original.copy(response = original.response.copy(body = body))),
+            "ForgeKit Test", emptyList())
+        assertFailsWith<GitboySignInError.ApprovalPageElsewhere> { flow.requestCode() }
+        Unit
+    }
+
+    @Test
+    fun inboxPaginatesAndResolvesOnlyOwnedSubjectLinks() = runBlocking {
+        val host = ForgeHost.github
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { request, response ->
+            when (request.method) {
+                "GET" -> {
+                    assertEquals("/notifications", request.url.encodedPath)
+                    assertEquals("false", request.url.queryParameter("all"))
+                    response.code(200).header("Link", "<https://api.github.com/notifications?page=2>; rel=\"next\"")
+                        .body(
+                            """[
+                              {"id":"1","repository":{"full_name":"octo/app"},"subject":{"title":"PR","type":"PullRequest","url":"https://api.github.com/repos/octo/app/pulls/12"},"unread":true},
+                              {"id":"2","repository":{"full_name":"octo/app"},"subject":{"title":"Run","type":"WorkflowRun","url":"https://other.example/repos/octo/app/actions/runs/22"},"unread":false}
+                            ]""".trimIndent().toResponseBody(jsonMediaType),
+                        ).build()
+                }
+                "PATCH" -> {
+                    assertEquals("/notifications/threads/1", request.url.encodedPath)
+                    response.code(304).body("".toResponseBody()).build()
+                }
+                else -> error("Unexpected inbox operation.")
+            }
+        })
+        val page = forge.notifications()
+        assertEquals("2", page.next)
+        assertEquals("https://github.com/octo/app/pull/12", page.items.first().webURL)
+        assertNull(page.items.last().webURL)
+        forge.markRead("1")
+    }
+
+    private fun fixture(name: String) = ContractFixture.load(name)
+
+    private fun client(host: ForgeHost, vararg fixtures: ContractFixture): ForgeClient =
+        ForgeClient(ForgeCredential(host, fakeToken), transport(host, *fixtures))
+
+    private fun transport(host: ForgeHost, vararg fixtures: ContractFixture): ForgeHttp = http(host) { request, response ->
+        val fixture = fixtures.firstOrNull { record ->
+            val expected = "https://fixture.example${record.request.path}".toHttpUrl()
+            request.method == record.request.method && request.url.encodedPath == expected.encodedPath &&
+                expected.queryParameterNames.all { request.url.queryParameter(it) == expected.queryParameter(it) }
+        } ?: error("No fixture for ${request.method} ${request.url.encodedPath}.")
+        assertEquals(host.apiBase.host, request.url.host)
+        if (request.url.encodedPath.startsWith("/api/v1/auth/device/")) {
+            assertNull(request.header("Authorization"))
+            assertTrue(request.body != null)
+        } else assertEquals("Bearer $fakeToken", request.header("Authorization"))
+        response.code(fixture.response.status)
+            .body(fixture.response.body.toString().toResponseBody(jsonMediaType)).build()
+    }
+
+    private fun http(
+        host: ForgeHost, responder: (okhttp3.Request, Response.Builder) -> Response,
+    ): ForgeHttp = ForgeHttp(host, OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).addInterceptor { chain ->
+        val request = chain.request()
+        try {
+            responder(request, Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture"))
+        } catch (failure: Throwable) {
+            throw java.io.IOException("Fixture request failed.", failure)
+        }
+    }.build())
+
+    private companion object {
+        const val fakeToken = "fixture-token"
+        val gitboy = ForgeHost.gitboy("gitboy.example.com")
+        val scope = ForgeRunnerScope.Repo("octo", "app")
+        val jsonMediaType = "application/json".toMediaType()
+        val forgeJsonPoll = kotlinx.serialization.json.Json(forgeJson) { classDiscriminator = "kind" }
+    }
 }

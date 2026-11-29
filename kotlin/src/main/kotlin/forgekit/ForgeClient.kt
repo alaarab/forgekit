@@ -1,0 +1,316 @@
+package forgekit
+
+import java.time.Instant
+import java.util.UUID
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** Authenticated client for either provider. Create a new client when the account changes. */
+class ForgeClient internal constructor(
+    private val credential: ForgeCredential,
+    private val http: ForgeHttp,
+) : Forge {
+    constructor(credential: ForgeCredential) : this(credential, ForgeHttp(credential.host))
+
+    override val host: ForgeHost = credential.host
+    private val gitboy = host.kind == ForgeKind.gitboy
+    private val mapping = ForgeMapping(host)
+    override val capabilities = ForgeCapabilities(
+        deviceFlow = gitboy, accountRunners = gitboy, pauseRunners = gitboy,
+        rerunWholeRun = !gitboy, retryFailed = true, cancelJob = gitboy, playJob = gitboy,
+    )
+
+    init {
+        require(http.host == host)
+    }
+
+    override suspend fun currentUser(): ForgeUser = mapUser(request(listOf("user")).json().obj(), host)
+
+    override suspend fun repos(cursor: String?, query: String?, limit: Int): ForgePage<ForgeRepo> {
+        if (gitboy) {
+            val response = request(listOf("repos"), query = gitboyPage(limit, cursor, "q" to query))
+            return page(response, map = mapping::repo)
+        }
+        val response = request(listOf("user", "repos"), query = githubPage(limit, cursor,
+            "sort" to "pushed", "affiliation" to "owner,collaborator,organization_member"))
+        val result = page(response, map = mapping::repo)
+        return if (query.isNullOrBlank()) result else result.copy(
+            items = result.items.filter { "${it.owner}/${it.name}".contains(query.trim(), ignoreCase = true) },
+        )
+    }
+
+    /** Finds the scope and expiry of a pasted gitboy token when the server identifies it uniquely. */
+    suspend fun tokenInfo(): ForgeTokenInfo? {
+        if (!gitboy) throw ForgeError.Unsupported("Token metadata is only available on gitboy.")
+        val suffix = credential.token.takeLast(8)
+        val response = request(listOf("user", "tokens"))
+        val row = response.json().rows().singleOrNull { it.text("last_eight") == suffix } ?: return null
+        return ForgeTokenInfo(row.nonEmpty("name"), row.strings("scopes"), row.date("expires_at"))
+    }
+
+    override suspend fun runners(scope: ForgeRunnerScope): List<ForgeRunner> {
+        val path = runnerPath(scope)
+        val rows = if (gitboy) request(path).json().rows() else githubCollection(path, "runners", runners = true)
+        return rows.mapNotNull { mapping.runner(it, scope) }
+    }
+
+    override suspend fun setPaused(paused: Boolean, runner: ForgeRunner): ForgeRunner {
+        requireHost(runner.host)
+        if (!gitboy) throw ForgeError.Unsupported("GitHub runners cannot be paused.")
+        val body = buildJsonObject { put("status", if (paused) "paused" else "online") }
+        val row = request(runnerPath(runner.scope) + runner.runnerID, "PATCH", body = body).json().obj()
+        return mapping.runner(row, runner.scope, runner)
+            ?.takeIf { it.runnerID == runner.runnerID } ?: throw ForgeError.InvalidResponse()
+    }
+
+    override suspend fun remove(runner: ForgeRunner) {
+        requireHost(runner.host)
+        request(runnerPath(runner.scope) + runner.runnerID, "DELETE")
+    }
+
+    override suspend fun workflows(repo: ForgeRepo, ref: String?): List<ForgeWorkflow> {
+        val path = repoPath(repo)
+        val rows = if (gitboy) {
+            request(path + listOf("ci", "workflows"), query = mapOf("ref" to ref?.takeIf(String::isNotBlank))).json().rows()
+        } else githubCollection(path + listOf("actions", "workflows"), "workflows")
+        return mapping.workflows(rows, repo)
+    }
+
+    override suspend fun runs(repo: ForgeRepo, branch: String?, cursor: String?, limit: Int): ForgePage<ForgeRun> {
+        val params = if (gitboy) gitboyPage(limit, cursor, "branch" to branch)
+        else githubPage(limit, cursor, "branch" to branch)
+        return page(request(runPath(repo), query = params), "workflow_runs") { mapping.run(it, repo) }
+    }
+
+    override suspend fun run(repo: ForgeRepo, id: String): ForgeRunDetail {
+        val path = runPath(repo) + id
+        val row = request(path).json().obj()
+        val run = mapping.run(row, repo, id.takeIf { gitboy && it.toIntOrNull() != null })
+            ?: throw ForgeError.InvalidResponse()
+        val rows = if (gitboy) row.rows("jobs")
+        else githubCollection(path + "jobs", "jobs", mapOf("filter" to "latest"))
+        val jobs = mapping.jobs(rows, run, row.strings("stages"))
+        val canRerun = !gitboy && run.status.isTerminal
+        val canRetry = if (gitboy) jobs.any { it.status == ForgeRunStatus.failed }
+        else canRerun && (run.status == ForgeRunStatus.failed || jobs.any { it.status == ForgeRunStatus.failed })
+        return ForgeRunDetail(run, jobs, canRerun, canRetry, !run.status.isTerminal)
+    }
+
+    override suspend fun perform(action: ForgeRunAction, run: ForgeRun) {
+        val endpoint = when (action) {
+            ForgeRunAction.rerunAll -> if (gitboy) throw ForgeError.Unsupported("gitboy retries individual jobs.") else "rerun"
+            ForgeRunAction.retryFailed -> if (gitboy) "retry-failed" else "rerun-failed-jobs"
+            ForgeRunAction.cancel -> "cancel"
+        }
+        request(runPath(run.repo) + listOf(run.runID, endpoint), "POST")
+    }
+
+    override suspend fun perform(action: ForgeJobAction, job: ForgeJob) {
+        if (!gitboy && action != ForgeJobAction.retry) {
+            throw ForgeError.Unsupported("GitHub only supports retrying an individual job.")
+        }
+        val endpoint = if (gitboy) action.name else "rerun"
+        request(jobPath(job) + endpoint, "POST")
+    }
+
+    override suspend fun log(job: ForgeJob): String {
+        val path = jobPath(job) + if (gitboy) "log" else "logs"
+        val response = http.send(path, credential.token, accept = "text/plain", signedLog = !gitboy)
+        if (response.status !in 200..299) throw response.error(host.kind)
+        return response.body
+    }
+
+    override suspend fun pullRequests(
+        repo: ForgeRepo, state: ForgeStateFilter, cursor: String?, limit: Int,
+    ): ForgePage<ForgePullRequest> {
+        val query = if (gitboy) gitboyPage(limit, cursor, "state" to state.name)
+        else githubPage(limit, cursor, "state" to state.name, "sort" to "updated", "direction" to "desc")
+        return page(request(repoPath(repo) + "pulls", query = query)) { mapping.pull(it, repo) }
+    }
+
+    override suspend fun pullRequest(repo: ForgeRepo, number: Int): ForgePullRequestDetail {
+        val row = request(pullPath(repo, number)).json().obj()
+        val pull = mapping.pull(row, repo) ?: throw ForgeError.InvalidResponse()
+        val reviews = if (gitboy) row.rows("reviews").mapNotNull(mapping::review)
+        else optional(emptyList()) { pullReviews(repo, number) }
+        val checks = optional(emptyList()) { pullChecks(repo, mapping.headSHA(row)) }
+        return mapping.pullDetail(row, pull, reviews, checks)
+    }
+
+    override suspend fun pullReviews(repo: ForgeRepo, number: Int): List<ForgeReview> {
+        val path = pullPath(repo, number)
+        val rows = if (gitboy) request(path).json().obj().rows("reviews")
+        else githubCollection(path + "reviews")
+        return rows.mapNotNull(mapping::review)
+    }
+
+    override suspend fun pullChecks(repo: ForgeRepo, headSHA: String): List<ForgeCheck> {
+        val path = repoPath(repo)
+        if (headSHA.isBlank()) return emptyList()
+        val checks = if (gitboy) {
+            val pipeline = request(path + "pipelines", query = mapOf("limit" to "20")).json().rows()
+                .firstNotNullOfOrNull { it.id("iid")?.takeIf { _ -> it.text("sha") == headSHA } }
+                ?: return emptyList()
+            run(repo, pipeline).jobs.map(mapping::jobCheck)
+        } else {
+            githubCollection(path + listOf("commits", headSHA, "check-runs"), "check_runs").mapNotNull(mapping::check)
+        }
+        return checks.sortedWith(compareBy<ForgeCheck> { it.state }.thenBy { it.name })
+    }
+
+    override suspend fun pullDiff(repo: ForgeRepo, number: Int): ForgePullDiff {
+        val path = pullPath(repo, number)
+        if (!gitboy) return ForgePullDiff(request(path, accept = "application/vnd.github.diff").body)
+        val row = request(path + "diff").json().obj()
+        return ForgePullDiff(row.text("diff") ?: throw ForgeError.InvalidResponse(), row.text("head_sha"))
+    }
+
+    override suspend fun issues(
+        repo: ForgeRepo, state: ForgeStateFilter, query: String?, cursor: String?, limit: Int,
+    ): ForgePage<ForgeIssue> {
+        val path = repoPath(repo)
+        val response = when {
+            gitboy -> request(path + "issues", query = gitboyPage(limit, cursor, "state" to state.name, "q" to query))
+            query.isNullOrBlank() -> request(path + "issues", query = githubPage(limit, cursor,
+                "state" to state.name, "sort" to "updated", "direction" to "desc"))
+            else -> {
+                val search = "repo:${repo.owner}/${repo.name} is:issue" +
+                    (if (state == ForgeStateFilter.all) "" else " is:${state.name}") + " ${query.trim()}"
+                request(listOf("search", "issues"), query = githubPage(limit, cursor,
+                    "q" to search, "sort" to "updated", "order" to "desc"))
+            }
+        }
+        return page(response) { row -> mapping.issue(row, repo).takeUnless { !gitboy && row.obj("pull_request") != null } }
+    }
+
+    override suspend fun issue(repo: ForgeRepo, number: Int): ForgeIssueDetail {
+        val row = request(issuePath(repo, number)).json().obj()
+        if (!gitboy && row.obj("pull_request") != null) throw ForgeError.NotFound()
+        val comments = optional(emptyList()) { comments(repo, number) }
+        val issue = mapping.issue(row, repo, comments.size) ?: throw ForgeError.InvalidResponse()
+        return ForgeIssueDetail(issue, row.text("body").orEmpty(), comments)
+    }
+
+    override suspend fun comments(repo: ForgeRepo, number: Int): List<ForgeComment> {
+        val query = if (gitboy) emptyMap() else mapOf("per_page" to "100")
+        return request(issuePath(repo, number) + "comments", query = query).json().rows()
+            .mapNotNull(mapping::comment).sortedBy { it.createdAt.instant() }
+    }
+
+    override suspend fun notifications(unreadOnly: Boolean, cursor: String?): ForgePage<ForgeNotification> {
+        val params = if (gitboy) mapOf("unread" to unreadOnly.toString(), "cursor" to cursor?.takeIf(String::isNotBlank))
+        else githubPage(50, cursor, "all" to (!unreadOnly).toString(), "participating" to "false")
+        val response = request(listOf("notifications"), query = params, notifications = true)
+        val result = page(response, map = mapping::notification)
+        return result.copy(items = result.items.sortedWith(
+            compareByDescending<ForgeNotification> { it.isUnread }.thenByDescending { it.updatedAt.instant() },
+        ))
+    }
+
+    override suspend fun markRead(id: String) {
+        val path = if (gitboy) {
+            val canonical = runCatching { UUID.fromString(id).toString() }.getOrNull()
+            if (!id.equals(canonical, ignoreCase = true)) throw ForgeError.Validation("A gitboy notification ID must be a UUID.")
+            listOf("notifications", id)
+        } else listOf("notifications", "threads", id)
+        request(path, "PATCH", body = if (gitboy) buildJsonObject { put("read", true) } else null,
+            notifications = true, acceptsNotModified = !gitboy)
+    }
+
+    override suspend fun markAllRead() {
+        if (gitboy) request(listOf("notifications", "read"), "POST", notifications = true)
+        else request(listOf("notifications"), "PUT", body = buildJsonObject { put("last_read_at", Instant.now().toString()) },
+            notifications = true, acceptsNotModified = true)
+    }
+
+    override suspend fun setWatching(watching: Boolean, repo: ForgeRepo) {
+        val path = repoPath(repo)
+        if (gitboy) request(path + "notifications", "PUT", body = buildJsonObject { put("watching", watching) })
+        else if (watching) request(path + "subscription", "PUT", body = buildJsonObject {
+            put("subscribed", true)
+            put("ignored", false)
+        }, notifications = true)
+        else request(path + "subscription", "DELETE", notifications = true)
+    }
+
+    private suspend fun request(
+        path: List<String>, method: String = "GET", query: Map<String, String?> = emptyMap(),
+        body: JsonObject? = null, accept: String = "application/json",
+        runners: Boolean = false, notifications: Boolean = false, acceptsNotModified: Boolean = false,
+    ): ForgeResponse {
+        val response = http.send(path, credential.token, method, query, body, accept)
+        if (response.status !in 200..299 && !(acceptsNotModified && response.status == 304)) {
+            throw response.error(host.kind, runners, notifications)
+        }
+        return response
+    }
+
+    private fun <T> page(response: ForgeResponse, githubKey: String = "items", map: (JsonObject) -> T?): ForgePage<T> {
+        val json = response.json()
+        return ForgePage(json.rows(if (gitboy) "items" else githubKey).mapNotNull(map),
+            if (gitboy) (json as? JsonObject)?.nonEmpty("next_cursor") else response.nextPage())
+    }
+
+    private suspend fun githubCollection(
+        path: List<String>, key: String = "items", query: Map<String, String?> = emptyMap(), runners: Boolean = false,
+    ): List<JsonObject> {
+        val rows = mutableListOf<JsonObject>()
+        var cursor: String? = null
+        do {
+            val response = request(path, query = githubPage(100, cursor) + query, runners = runners)
+            val json = response.json()
+            val batch = json.rows(key)
+            rows.addAll(batch)
+            val total = (json as? JsonObject)?.int("total_count")
+            cursor = response.nextPage() ?: if (batch.size == 100 && (total == null || rows.size < total)) {
+                (cursor?.toIntOrNull() ?: 1).takeIf { it < Int.MAX_VALUE }?.plus(1)?.toString()
+            } else null
+        } while (cursor != null)
+        return rows
+    }
+
+    private fun gitboyPage(limit: Int, cursor: String?, vararg filters: Pair<String, String?>): Map<String, String?> =
+        mapOf("paginated" to "true") + filters.toMap().filterValues { !it.isNullOrBlank() } +
+            mapOf("limit" to limit.coerceIn(1, 100).toString(), "cursor" to cursor?.takeIf(String::isNotBlank))
+
+    private fun githubPage(limit: Int, cursor: String?, vararg filters: Pair<String, String?>): Map<String, String?> =
+        filters.toMap().filterValues { !it.isNullOrBlank() } +
+            mapOf("per_page" to limit.coerceIn(1, 100).toString(), "page" to (cursor?.toIntOrNull() ?: 1).coerceAtLeast(1).toString())
+
+    private fun runnerPath(scope: ForgeRunnerScope): List<String> {
+        if (scope == ForgeRunnerScope.Mine) {
+            if (!gitboy) throw ForgeError.Unsupported("GitHub lists runners per repository or organization.")
+            return listOf("user", "runners")
+        }
+        val base = when (scope) {
+            is ForgeRunnerScope.Org -> listOf("orgs", scope.org)
+            is ForgeRunnerScope.Repo -> listOf("repos", scope.owner, scope.name)
+            ForgeRunnerScope.Mine -> error("Personal runner path already handled.")
+        }
+        return base + if (gitboy) listOf("runners") else listOf("actions", "runners")
+    }
+
+    private fun runPath(repo: ForgeRepo) = repoPath(repo) + if (gitboy) listOf("pipelines") else listOf("actions", "runs")
+    private fun jobPath(job: ForgeJob) = repoPath(job.run.repo) +
+        (if (gitboy) listOf("jobs") else listOf("actions", "jobs")) + job.jobID
+    private fun pullPath(repo: ForgeRepo, number: Int) = repoPath(repo) + listOf("pulls", number.toString())
+    private fun issuePath(repo: ForgeRepo, number: Int) = repoPath(repo) + listOf("issues", number.toString())
+
+    private fun repoPath(repo: ForgeRepo): List<String> {
+        requireHost(repo.host)
+        return listOf("repos", repo.owner, repo.name)
+    }
+
+    private fun requireHost(other: ForgeHost) {
+        if (other != host) throw ForgeError.Validation("This resource belongs to a different forge.")
+    }
+
+    private inline fun <T> optional(fallback: T, block: () -> T): T = try {
+        block()
+    } catch (_: java.io.IOException) {
+        fallback
+    }
+}
+
+data class ForgeTokenInfo(val name: String?, val scopes: List<String>, val expiresAt: String?)
