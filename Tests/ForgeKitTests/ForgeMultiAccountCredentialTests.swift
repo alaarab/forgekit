@@ -178,6 +178,63 @@ final class ForgeMultiAccountCredentialTests: XCTestCase {
         XCTAssertEqual(store.credential(for: host), .found(current))
         XCTAssertEqual(store.accounts(on: host), [alice])
     }
+
+    func testSharedKeychainMigratesPrivateAccountsAndPreservesTheirDefault() throws {
+        let keychain = TestCredentialKeychain()
+        let privateStore = keychain.store(service: "old-service", accessGroup: "team.private")
+        let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private",
+                                      legacyService: "old-service")
+        let otherApp = keychain.store(accessGroup: "team.shared")
+        let host = ForgeHost.testGitboy
+        let alice = credential(host: host, login: "Alice", token: "first")
+        let bob = credential(host: host, login: "Bob", token: "second")
+        try privateStore.save(alice, for: ForgeAccountID(alice))
+        try privateStore.save(bob, for: ForgeAccountID(bob))
+
+        XCTAssertTrue(otherApp.allAccounts().isEmpty)
+        XCTAssertEqual(upgraded.allAccounts(), [ForgeAccountID(alice), ForgeAccountID(bob)])
+        XCTAssertEqual(upgraded.credential(for: host), .found(bob))
+        XCTAssertEqual(upgraded.credential(for: ForgeAccountID(alice)), .found(alice))
+        XCTAssertTrue(privateStore.allAccounts().isEmpty)
+        XCTAssertEqual(otherApp.credential(for: host), .found(bob))
+        XCTAssertEqual(otherApp.credential(for: ForgeAccountID(alice)), .found(alice))
+    }
+
+    func testSharedKeychainKeepsPrivateSignInOnFailureAndDoesNotReplaceSharedSignIn() throws {
+        let keychain = TestCredentialKeychain()
+        let privateStore = keychain.store(accessGroup: "team.private")
+        let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+        let otherApp = keychain.store(accessGroup: "team.shared")
+        let host = ForgeHost.testGitboy
+        let old = credential(host: host, login: "Alice", token: "old")
+        let current = credential(host: host, login: "Alice", token: "current")
+        let account = ForgeAccountID(old)
+        try privateStore.save(old, for: account)
+
+        keychain.addStatus = errSecNotAvailable
+        XCTAssertEqual(upgraded.credential(for: host), .found(old))
+        XCTAssertEqual(privateStore.credential(for: account), .found(old))
+        XCTAssertEqual(otherApp.credential(for: host), .missing)
+
+        keychain.addStatus = errSecSuccess
+        try otherApp.save(current, for: account)
+        XCTAssertEqual(upgraded.credential(for: account), .found(current))
+        try upgraded.remove(account)
+        XCTAssertEqual(upgraded.credential(for: host), .missing)
+        XCTAssertEqual(otherApp.credential(for: host), .missing)
+    }
+
+    func testSharedKeychainMigratesAHostOnlyPrivateCredential() throws {
+        let keychain = TestCredentialKeychain()
+        let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+        let otherApp = keychain.store(accessGroup: "team.shared")
+        let saved = credential(host: .testGitboy, login: "Alice", token: "legacy")
+        try keychain.seedLegacy(saved, accessGroup: "team.private")
+
+        XCTAssertEqual(upgraded.allAccounts(), [ForgeAccountID(saved)])
+        XCTAssertEqual(otherApp.credential(for: saved.host), .found(saved))
+        XCTAssertFalse(keychain.containsLegacy(saved.host, accessGroup: "team.private"))
+    }
 #endif
 
     private func credential(host: ForgeHost, login: String?, token: String) -> ForgeCredential {
@@ -193,31 +250,38 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
         let service: String
         let account: String
         let protected: Bool
+        let accessGroup: String?
     }
 
-    private let service = "com.example.forgekit.tests.accounts"
+    private static let service = "com.example.forgekit.tests.accounts"
     private var items: [Key: [String: Any]] = [:]
     var addStatus = errSecSuccess
     var legacyDeleteStatus = errSecSuccess
 
-    func store(accessibility: ForgeKeychainAccessibility = .afterFirstUnlockThisDeviceOnly) -> ForgeKeychainCredentialStore {
-        ForgeKeychainCredentialStore(service: service, accessibility: accessibility, keychain: self)
+    func store(accessibility: ForgeKeychainAccessibility = .afterFirstUnlockThisDeviceOnly,
+               service: String = TestCredentialKeychain.service, accessGroup: String? = nil,
+               legacyAccessGroup: String? = nil, legacyService: String? = nil) -> ForgeKeychainCredentialStore {
+        ForgeKeychainCredentialStore(service: service, accessibility: accessibility, accessGroup: accessGroup,
+                                     legacyAccessGroup: legacyAccessGroup, legacyService: legacyService, keychain: self)
     }
 
-    func seedLegacy(_ credential: ForgeCredential) throws {
-        let key = Key(service: service, account: credential.host.id, protected: false)
+    func seedLegacy(_ credential: ForgeCredential, accessGroup: String? = nil) throws {
+        let key = Key(service: Self.service, account: credential.host.id, protected: accessGroup != nil,
+                      accessGroup: accessGroup)
         items[key] = [
             kSecAttrAccount as String: key.account,
             kSecValueData as String: try JSONEncoder().encode(credential),
         ]
     }
 
-    func containsLegacy(_ host: ForgeHost) -> Bool {
-        items[Key(service: service, account: host.id, protected: false)] != nil
+    func containsLegacy(_ host: ForgeHost, accessGroup: String? = nil) -> Bool {
+        items[Key(service: Self.service, account: host.id, protected: accessGroup != nil,
+                  accessGroup: accessGroup)] != nil
     }
 
     func accessibility(_ account: String) -> String? {
-        items[Key(service: service, account: account, protected: true)]?[kSecAttrAccessible as String] as? String
+        items[Key(service: Self.service, account: account, protected: true,
+                  accessGroup: nil)]?[kSecAttrAccessible as String] as? String
     }
 
     func copyMatching(_ query: [String: Any]) -> (OSStatus, Any?) {
@@ -228,6 +292,7 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
         let rows = items.filter { key, _ in
             key.service == query[kSecAttrService as String] as? String
                 && key.protected == usesProtection(query)
+                && (query[kSecAttrAccessGroup as String] == nil || key.accessGroup == query[kSecAttrAccessGroup as String] as? String)
         }.values.map { $0.filter { $0.key != kSecValueData as String } }
         return rows.isEmpty ? (errSecItemNotFound, nil) : (errSecSuccess, rows)
     }
@@ -255,7 +320,8 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
     private func key(in attributes: [String: Any]) -> Key? {
         guard let service = attributes[kSecAttrService as String] as? String,
               let account = attributes[kSecAttrAccount as String] as? String else { return nil }
-        return Key(service: service, account: account, protected: usesProtection(attributes))
+        return Key(service: service, account: account, protected: usesProtection(attributes),
+                   accessGroup: attributes[kSecAttrAccessGroup as String] as? String)
     }
 
     private func usesProtection(_ attributes: [String: Any]) -> Bool {
