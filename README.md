@@ -260,6 +260,32 @@ For paginated lists, append each `ForgePage` to a `ForgePagedList` and use its
 `nextCursor` to fetch more. Refresh with the first page to update the top of the
 list while keeping later pages. Items are deduplicated by ID.
 
+## Demo mode and UI tests
+
+Add `.product(name: "ForgeKitTesting", package: "forgekit")` to your app's
+demo or UI test target. Use `FixtureForge` anywhere your app accepts a
+`Forge`. Each instance starts with its own state and runs entirely in memory.
+
+```swift
+import ForgeKit
+import ForgeKitTesting
+
+var data = FixtureForge.Data.sample
+data.user = ForgeUser(login: "alex", displayName: "Alex", avatarURL: nil)
+let fixture = FixtureForge(data: data, latency: .milliseconds(150))
+let forge: any Forge = fixture
+
+// In a UI test, make the next operation fail once.
+fixture.failNext = .notSignedIn
+```
+
+Use `FixtureForge()` for the built-in sample or pass your own
+`FixtureForge.Data`. To demo a specific host, pass its `host` and
+`capabilities` (for example, `.github` for both). The default enables all
+features, and log streams replay stored output and finish with the job's
+current status. Run and agent-session watches also follow mutations made in
+the fixture.
+
 ## Pin an exact version
 
 Add the package with an exact version, not a range:
@@ -291,6 +317,7 @@ point an app at a branch or a local checkout.
 Package.swift
 Sources/ForgeKit/       forge models, GitHub transport, gitboy client
 Sources/ForgeUI/        rendering core and SwiftUI views
+Sources/ForgeKitTesting/ in-memory forge and sample data
 Tests/ForgeKitTests/    forge tests
 Tests/ForgeUITests/     rendering core tests
 Examples/ForgeUIDemo/   two themed macOS apps

@@ -16,6 +16,8 @@
   adapters that supply a session read.
 - `ForgePagedList` merges pages by ID and keeps later pages when the first
   page is refreshed.
+- `ForgeKitTesting` provides an in-memory `FixtureForge` with replaceable
+  sample data, simulated latency, and one-shot errors for demos and UI tests.
 - Save multiple credentials on one host, select a default account, and remove
   accounts individually.
 - Configure Keychain protection with `ForgeKeychainAccessibility`. Saving an
