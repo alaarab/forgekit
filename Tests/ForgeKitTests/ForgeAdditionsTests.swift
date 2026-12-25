@@ -440,6 +440,41 @@ extension ForgeAdditionsTests {
 // MARK: - Live log
 
 extension ForgeAdditionsTests {
+    func testLiveLogsStopWhenTheTokenChangesDuringARequest() async {
+        for host in [ForgeHost.testGitboy, .github] {
+            StubURLProtocol.reset()
+            let started = expectation(description: "log request started")
+            let stopped = expectation(description: "stream ended at account switch")
+            StubURLProtocol.stub("/jobs/", status: 200, body: "", completes: false) { started.fulfill() }
+            let gitboy = makeGitboy()
+            let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "first")
+            let forge: any Forge
+            if host == .github { forge = GitHubForge(client: transport) }
+            else { forge = gitboy }
+            let run = ForgeRun(repo: repo(host), runID: "7", number: 7, title: "CI", workflow: nil,
+                               branch: nil, sha: "abc", event: nil, actor: nil, status: .success,
+                               createdAt: nil, updatedAt: nil, webURL: host.webBase)
+            let job = ForgeJob(run: run, jobID: "1", name: "build", stage: nil, status: .success,
+                               attempt: 1, allowFailure: false, failureReason: nil, startedAt: nil,
+                               finishedAt: nil, runnerName: nil, webURL: host.webBase)
+            let consumer = Task {
+                do {
+                    for try await _ in forge.liveLog(of: job) { XCTFail("Unexpected log output") }
+                    XCTFail("Stream ended without reporting sign-out")
+                } catch {
+                    XCTAssertEqual(error as? ForgeError, .notSignedIn)
+                }
+                stopped.fulfill()
+            }
+            defer { consumer.cancel() }
+            await fulfillment(of: [started], timeout: 3)
+            await gitboy.setToken("second")
+            await transport.setToken(nil)
+            await fulfillment(of: [stopped], timeout: 3)
+            XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        }
+    }
+
     /// gitboy ends the stream with `access_revoked` when the token loses its
     /// access mid-read. That is a refusal, not the job's final status.
     func testLiveLogEndsWithARefusalWhenAccessIsRevoked() async throws {

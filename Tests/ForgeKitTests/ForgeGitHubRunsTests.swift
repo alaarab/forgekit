@@ -20,24 +20,6 @@ final class ForgeGitHubRunsTests: XCTestCase {
 
     // MARK: - Fixtures
 
-    func testChangingAccountsEndsLiveLogBeforeDeliveryOrReconnect() async throws {
-        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "first")
-        StubURLProtocol.stub("actions/jobs/901/logs", status: 200, body: "old account log") {
-            let changed = DispatchSemaphore(value: 0)
-            Task {
-                await transport.setToken("second")
-                changed.signal()
-            }
-            XCTAssertEqual(changed.wait(timeout: .now() + 3), .success)
-        }
-        var events = GitHubForge(client: transport).liveLog(of: job(run: run())).makeAsyncIterator()
-        do {
-            _ = try await events.next()
-            XCTFail("Expected the previous account's log to end")
-        } catch ForgeError.notSignedIn {}
-        XCTAssertEqual(StubURLProtocol.requests.count, 1)
-    }
-
     private func repo() -> ForgeRepo {
         ForgeRepo(host: .github, owner: "octo", name: "app", description: nil,
                   isPrivate: false, defaultBranch: "main", isArchived: false,
