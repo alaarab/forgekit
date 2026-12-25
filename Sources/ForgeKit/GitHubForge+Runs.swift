@@ -125,11 +125,14 @@ extension GitHubForge {
         let rows = try await client.workflowRunJobs(owner: repo.owner, repo: repo.name, runID: runID)
         let jobs = Self.forgeJobs(rows, run: run)
         let failed = jobs.contains { $0.status == .failed }
+        // Both an approval wait and a completed action_required display as
+        // .waiting. GitHub's lifecycle status determines which actions remain.
+        let completed = dto.status?.lowercased() == "completed"
         return ForgeRunDetail(run: run,
                               jobs: jobs,
-                              canRerunAll: run.status.isTerminal,
-                              canRetryFailed: run.status.isTerminal && failed,
-                              canCancel: !run.status.isTerminal)
+                              canRerunAll: completed,
+                              canRetryFailed: completed && failed,
+                              canCancel: !completed)
     }
 
     /// Polls the run and its jobs until the run finishes.
@@ -138,7 +141,7 @@ extension GitHubForge {
     }
 
     func watch(_ run: ForgeRun, poller: ForgePoller) -> AsyncThrowingStream<ForgeRunDetail, Error> {
-        pollWatch(using: poller, finished: { $0.run.status.isTerminal }) {
+        pollWatch(using: poller, finished: { $0.canRerunAll }) {
             try await self.run(in: run.repo, id: run.runID)
         }
     }
@@ -202,7 +205,10 @@ extension GitHubForge {
             while !status.isTerminal {
                 try await Task.sleep(nanoseconds: Self.liveLogPollNanos)
                 let detail = try await self.run(in: job.run.repo, id: job.run.runID)
-                status = detail.jobs.first { $0.jobID == job.jobID }?.status ?? detail.run.status
+                let current = detail.jobs.first { $0.jobID == job.jobID }
+                status = current?.status ?? detail.run.status
+                // A completed run that requires action still reads as waiting.
+                if detail.canRerunAll || current?.finishedAt != nil { break }
             }
             let text = try await self.log(of: job)
             if !text.isEmpty { continuation.yield(.text(text)) }

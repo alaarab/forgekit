@@ -427,6 +427,25 @@ extension ForgeGitHubRunsTests {
         XCTAssertEqual(StubURLProtocol.requests.count, 2)
     }
 
+    func testCompletedActionRequiredEndsTheWatchAfterWaitingForApproval() async throws {
+        let route = "actions/runs/77"
+        StubURLProtocol.stub(route, status: 200, body: runJSON(id: 77, status: "waiting"))
+        StubURLProtocol.stub(route, status: 200,
+                             body: runJSON(id: 77, status: "completed", conclusion: "action_required"))
+        StubURLProtocol.stub(route + "/jobs", status: 200, body: jobsPage([]))
+        let poller = ForgePoller(sleep: { _ in
+            if StubURLProtocol.requests.count > 2 { throw ForgeError.invalidResponse }
+        })
+        var updates: [ForgeRunDetail] = []
+        for try await detail in makeForge().watch(run(), poller: poller) {
+            updates.append(detail)
+        }
+        XCTAssertEqual(updates.map(\.run.status), [.waiting, .waiting])
+        XCTAssertEqual(updates.map(\.canCancel), [true, false])
+        XCTAssertEqual(updates.map(\.canRerunAll), [false, true])
+        XCTAssertEqual(StubURLProtocol.requests.count, 4)
+    }
+
     func testSigningOutEndsAnActiveRunWatch() async throws {
         StubURLProtocol.stub("actions/runs/77", status: 200, body: runJSON(id: 77, status: "queued"))
         StubURLProtocol.stub("actions/runs/77/jobs", status: 200, body: jobsPage([]))
