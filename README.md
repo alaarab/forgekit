@@ -45,6 +45,33 @@ the credential Keychain. An in-memory credential store is available on every
 platform. The separate ForgeUI product adds reusable SwiftUI views for diffs,
 Markdown, source code, and job logs.
 
+## Install the released library
+
+The 0.3.4 release provides only `ForgeKit` and supports iOS 16 and macOS 13.
+Version 0.3.2 requires iOS 17 and macOS 14. Pin the released library in
+your package dependencies.
+
+```swift
+.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.3.4")
+```
+
+Add this product to your target dependencies.
+
+```swift
+.product(name: "ForgeKit", package: "forgekit")
+```
+
+Use `exact:` rather than `from:` or a branch. An app should only move when a
+ForgeKit release has been reviewed and its version bump is in that app's own
+pull request.
+
+## Features in this checkout
+
+The [unreleased changes](CHANGELOG.md#unreleased) include `ForgeUI` and
+`ForgeKitTesting`. Neither product is available in 0.3.4. Try them in the
+examples or tests in this checkout. For a shipping app, wait for a tag
+that includes the product and pin that exact release.
+
 ## Browsing code
 
 Check `forge.capabilities.contains(.codeBrowsing)` before offering code browsing.
@@ -174,7 +201,7 @@ Gitboy tokens need `read:issue` to list repository labels and `write:issue`
 for changes. Replacing labels by name uses both scopes. Editing a pull
 request's title or body also requires `write:repo`.
 
-## ForgeUI
+## ForgeUI (unreleased)
 
 Add `.product(name: "ForgeUI", package: "forgekit")` to your app target.
 ForgeUI views support iOS 16 and macOS 13. The diff parser, ANSI parser,
@@ -264,7 +291,7 @@ list while keeping later rows visible. If the first page ends on a different
 item, continue from the new `nextCursor` to pick up displaced rows. Items are
 deduplicated by ID.
 
-## Demo mode and UI tests
+## Demo mode and UI tests (unreleased)
 
 Add `.product(name: "ForgeKitTesting", package: "forgekit")` to your app's
 demo or UI test target. Use `FixtureForge` anywhere your app accepts a
@@ -289,24 +316,6 @@ Use `FixtureForge()` for the built-in sample or pass your own
 features, and log streams replay stored output and finish with the job's
 current status. Run and agent-session watches also follow mutations made in
 the fixture.
-
-## Pin an exact version
-
-Add the package with an exact version, not a range:
-
-```swift
-.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.3.2")
-```
-
-and the target dependency:
-
-```swift
-.product(name: "ForgeKit", package: "forgekit")
-```
-
-Use `exact:` rather than `from:` or a branch. An app should only move when a
-ForgeKit release has been reviewed and its version bump is in that app's own
-pull request.
 
 ## Version bumps
 
