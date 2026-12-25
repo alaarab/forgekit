@@ -134,7 +134,7 @@ class ForgeClient internal constructor(
         val pull = mapping.pull(row, repo) ?: throw ForgeError.InvalidResponse()
         val reviews = if (gitboy) row.rows("reviews").mapNotNull(mapping::review)
         else optional(emptyList()) { pullReviews(repo, number) }
-        val checks = optional(emptyList()) { pullChecks(repo, mapping.headSHA(row)) }
+        val checks = optional(emptyList()) { pullChecks(repo, mapping.headSHA(row), pull.headBranch.takeIf(String::isNotBlank)) }
         return mapping.pullDetail(row, pull, reviews, checks)
     }
 
@@ -145,14 +145,23 @@ class ForgeClient internal constructor(
         return rows.mapNotNull(mapping::review)
     }
 
-    override suspend fun pullChecks(repo: ForgeRepo, headSHA: String): List<ForgeCheck> {
+    override suspend fun pullChecks(repo: ForgeRepo, headSHA: String): List<ForgeCheck> =
+        pullChecks(repo, headSHA, null)
+
+    private suspend fun pullChecks(repo: ForgeRepo, headSHA: String, headBranch: String?): List<ForgeCheck> {
         val path = repoPath(repo)
         if (headSHA.isBlank()) return emptyList()
         val checks = if (gitboy) {
-            val pipeline = request(path + "pipelines", query = mapOf("limit" to "20")).json().rows()
-                .firstNotNullOfOrNull { it.id("iid")?.takeIf { _ -> it.text("sha") == headSHA } }
-                ?: return emptyList()
-            run(repo, pipeline).jobs.map(mapping::jobCheck)
+            val filters = mapOf("branch" to headBranch, "sha" to headSHA, "limit" to "20")
+            val pipeline = request(path + "pipelines", query = filters).json().rows()
+                .filter { it.text("sha") == headSHA && (headBranch == null ||
+                    it.text("ref")?.removePrefix("refs/heads/") == headBranch) }
+                .mapNotNull { it.int("iid") }.maxOrNull()?.toString() ?: return emptyList()
+            val row = request(path + listOf("pipelines", pipeline)).json().obj()
+            val run = mapping.run(row, repo) ?: return emptyList()
+            if (run.runID != pipeline || run.sha != headSHA ||
+                (headBranch != null && run.branch != headBranch)) return emptyList()
+            mapping.jobs(row.rows("jobs"), run, row.strings("stages")).map(mapping::jobCheck)
         } else {
             githubCollection(path + listOf("commits", headSHA, "check-runs"), "check_runs").mapNotNull(mapping::check)
         }

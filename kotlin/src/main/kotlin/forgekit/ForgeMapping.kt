@@ -182,8 +182,10 @@ internal class ForgeMapping(private val host: ForgeHost) {
             "review_required", "review_requested" -> ForgeReviewDecision.reviewRequired
             else -> null
         } else {
-            val decisive = reviews.filter { it.state in listOf(ForgeReview.State.approved, ForgeReview.State.changesRequested) }
-                .sortedBy { it.submittedAt.instant() }.associateBy { it.reviewer.lowercase() }.values
+            val decisive = reviews.filter {
+                it.state == ForgeReview.State.approved || it.state == ForgeReview.State.changesRequested ||
+                    it.state == ForgeReview.State.dismissed
+            }.sortedBy { it.submittedAt.instant() }.associateBy { it.reviewer.lowercase() }.values
             when {
                 decisive.any { it.state == ForgeReview.State.changesRequested } -> ForgeReviewDecision.changesRequested
                 decisive.any { it.state == ForgeReview.State.approved } -> ForgeReviewDecision.approved
@@ -192,11 +194,18 @@ internal class ForgeMapping(private val host: ForgeHost) {
             }
         }
         val reasons = row.strings("merge_blockers")
+        val status = row.text(if (gitboy) "status" else "mergeable_state")?.lowercase()
         val mergeability = when {
+            pull.state != ForgePullState.open -> ForgeMergeability.Blocked(listOf(pull.state.name))
             gitboy && reasons.isNotEmpty() -> ForgeMergeability.Blocked(reasons)
-            gitboy && row.text("status") == "mergeable" || row.flag("mergeable") == true -> ForgeMergeability.Mergeable
-            gitboy && row.text("status") in listOf("conflict", "conflicting", "blocked") || row.flag("mergeable") == false ->
-                ForgeMergeability.Blocked(listOfNotNull(row.text(if (gitboy) "status" else "mergeable_state")))
+            gitboy && status in listOf("conflict", "conflicting", "blocked") ->
+                ForgeMergeability.Blocked(listOfNotNull(status))
+            !gitboy && status in listOf("dirty", "blocked", "behind", "draft") ->
+                ForgeMergeability.Blocked(listOfNotNull(status))
+            gitboy && status in listOf("checking", "empty", "ancestor", "error") -> ForgeMergeability.Unknown
+            gitboy && status == "mergeable" -> ForgeMergeability.Mergeable
+            row.flag("mergeable") == false -> ForgeMergeability.Blocked(listOfNotNull(status))
+            row.flag("mergeable") == true -> ForgeMergeability.Mergeable
             else -> ForgeMergeability.Unknown
         }
         val comments = if (gitboy) row.int("comment_count")
@@ -205,9 +214,13 @@ internal class ForgeMapping(private val host: ForgeHost) {
         return ForgePullRequestDetail(
             pull, row.text("body").orEmpty(), headSHA(row), reviews, decision, mergeability, checks,
             row.int(if (gitboy) "commits_ahead" else "commits"), row.int("additions"), row.int("deletions"),
-            row.int("changed_files"), comments, row.obj("auto_merge")?.let {
-                ForgeAutoMerge(it.text("method") ?: it.text("merge_method"), it.text("requested_by"), it.text("reason"))
-            },
+            row.int("changed_files"), comments, row.obj("auto_merge")
+                ?.takeIf { !gitboy || it.text("state").equals("pending", ignoreCase = true) }
+                ?.let {
+                    val requester = if (gitboy) it.nonEmpty("actor_username") else it.obj("enabled_by")?.nonEmpty("login")
+                    ForgeAutoMerge(it.text("method") ?: it.text("merge_method"),
+                        requester ?: it.nonEmpty("requested_by"), it.text("reason"))
+                },
         )
     }
 
@@ -227,7 +240,8 @@ internal class ForgeMapping(private val host: ForgeHost) {
     fun jobCheck(job: ForgeJob): ForgeCheck = ForgeCheck(
         job.name, when (job.status) {
             ForgeRunStatus.success -> ForgeCheckState.passing
-            ForgeRunStatus.failed, ForgeRunStatus.canceled -> ForgeCheckState.failing
+            ForgeRunStatus.failed, ForgeRunStatus.canceled ->
+                if (job.allowFailure) ForgeCheckState.neutral else ForgeCheckState.failing
             ForgeRunStatus.skipped -> ForgeCheckState.skipped
             else -> ForgeCheckState.pending
         }, job.stage, job.webURL, elapsed(job.startedAt, job.finishedAt), job.failureReason,
