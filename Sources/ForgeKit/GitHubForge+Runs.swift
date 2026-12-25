@@ -115,6 +115,10 @@ extension GitHubForge {
     }
 
     public func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
+        try await github { try await loadRun(in: repo, id: runID) }
+    }
+
+    private func loadRun(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
         guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.workflowRun(owner: repo.owner, repo: repo.name, runID: runID)
         let run = dto.forgeRun(repo: repo)

@@ -86,6 +86,10 @@ public struct GitHubForge: Forge {
     /// for both hosts. GitHub's link headers are not used: a full page of
     /// `perPage` items means there may be another, a short page is the end.
     public func repos(cursor: String?, query: String?) async throws -> ForgePage<ForgeRepo> {
+        try await github { try await loadRepos(cursor: cursor, query: query) }
+    }
+
+    private func loadRepos(cursor: String?, query: String?) async throws -> ForgePage<ForgeRepo> {
         var page = max(1, Int(cursor ?? "") ?? 1)
         let needle = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var read = 0

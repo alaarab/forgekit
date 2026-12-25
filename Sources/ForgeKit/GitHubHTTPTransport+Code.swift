@@ -14,6 +14,7 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
     }
 
     public func file(in repo: ForgeRepo, ref: String?, path: String, maxBytes: Int) async throws -> ForgeFileContent {
+        let expected = generation
         guard maxBytes > 0, !path.isEmpty else {
             throw ForgeError.validation("A file path and a positive byte limit are required.")
         }
@@ -22,10 +23,12 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
         let file = try await inlineFile(endpoint, maxBytes: maxBytes, accept: "application/vnd.github.object+json")
         let revision = ref ?? repo.defaultBranch
         if let result = try file?.preview(ref: revision, maxBytes: maxBytes) { return result }
+        try checkGeneration(expected)
         return try await rawFile(endpoint, path: file?.path ?? path, ref: revision, maxBytes: maxBytes)
     }
 
     public func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent? {
+        let expected = generation
         let route = try Self.repoPath(repo) + "/readme"
         let endpoint = Self.withQuery(route, [("ref", ref)])
         let maxBytes = ForgeFileContent.defaultMaxBytes
@@ -36,6 +39,7 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
             }
             if let result = try file.preview(ref: revision, maxBytes: maxBytes) { return result }
             let contents = try Self.contentsRoute(in: repo, path: file.path)
+            try checkGeneration(expected)
             return try await rawFile(Self.withQuery(contents, [("ref", ref)]), path: file.path,
                                      ref: revision, maxBytes: maxBytes)
         } catch ForgeError.notFound {
@@ -67,9 +71,11 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
     }
 
     public func commit(in repo: ForgeRepo, sha: String) async throws -> ForgeCommitDetail {
+        let expected = generation
         let route = try Self.repoPath(repo) + "/commits/"
         let detail = try await get(route + Self.encodePath(sha), as: GitHubCommit.self)
         // Use the returned SHA for the diff even if the caller passed a moving ref.
+        try checkGeneration(expected)
         let diffRoute = try route + Self.encodePath(detail.sha)
         let (data, http) = try await request(diffRoute, accept: "application/vnd.github.diff")
         try Self.ensureOK(http, data: data, path: diffRoute)

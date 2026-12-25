@@ -95,6 +95,10 @@ extension GitHubForge {
     }
 
     public func pullRequest(in repo: ForgeRepo, number: Int) async throws -> ForgePullRequestDetail {
+        try await github { try await loadPullRequest(in: repo, number: number) }
+    }
+
+    private func loadPullRequest(in repo: ForgeRepo, number: Int) async throws -> ForgePullRequestDetail {
         guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.pull(owner: repo.owner, repo: repo.name, number: number)
         let reviews = try await client.pullReviews(owner: repo.owner, repo: repo.name, number: number)

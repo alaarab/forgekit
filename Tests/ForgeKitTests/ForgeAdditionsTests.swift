@@ -610,6 +610,27 @@ extension ForgeAdditionsTests {
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
     }
 
+    func testOldResponseCannotRestoreAnETagAfterSwitchingAccounts() async throws {
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "first")
+        StubURLProtocol.stub("git/ref/heads/main", status: 200, headers: ["ETag": "\"old\""]) {
+            let changed = DispatchSemaphore(value: 0)
+            Task {
+                await transport.setToken("second")
+                changed.signal()
+            }
+            XCTAssertEqual(changed.wait(timeout: .now() + 3), .success)
+        }
+        StubURLProtocol.stub("git/ref/heads/main", status: 200)
+        let path = "repos/octo/app/git/ref/heads/main"
+        do {
+            _ = try await transport.request(path, etagKey: "head")
+            XCTFail("Returned the previous account's response")
+        } catch GitHubError.notAuthenticated {}
+        _ = try await transport.request(path, etagKey: "head")
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+        XCTAssertNil(StubURLProtocol.headers.last?["If-None-Match"])
+    }
+
     /// An app's own GitHub requests are built on the public `request`; a
     /// conditional one sends back the ETag it was last given.
     func testConditionalRequestSendsBackTheLastETag() async throws {
