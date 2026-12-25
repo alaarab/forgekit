@@ -164,8 +164,10 @@ public struct GitHubCheckRunDTO: Decodable, Sendable {
 
 struct GitHubCheckRunsPage: Decodable, Sendable {
     let checkRuns: [GitHubCheckRunDTO]
+    let totalCount: Int?
 
     enum CodingKeys: String, CodingKey {
+        case totalCount = "total_count"
         case checkRuns = "check_runs"
     }
 }

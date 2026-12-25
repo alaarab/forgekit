@@ -436,6 +436,22 @@ extension ForgePullsTests {
         """
     }
 
+    func testGitHubShowsFailureBeyondFirstHundredChecks() async throws {
+        StubURLProtocol.stub("pulls/12", status: 200, body: githubDetailJSON(mergeableState: "clean"))
+        StubURLProtocol.stub("pulls/12/reviews", status: 200, body: "[]")
+        let passing = #"{"name":"test","status":"completed","conclusion":"success"}"#
+        let rows = Array(repeating: passing, count: 100).joined(separator: ",")
+        StubURLProtocol.stub("check-runs?per_page=100", status: 200,
+                             body: #"{"total_count":101,"check_runs":[\#(rows)]}"#)
+        StubURLProtocol.stub("check-runs?per_page=100&page=2", status: 200, body: """
+        {"total_count":101,"check_runs":[{"name":"lint","status":"completed","conclusion":"failure"}]}
+        """)
+        let detail = try await makeGitHub().pullRequest(in: githubRepo(), number: 12)
+        XCTAssertEqual(detail.checks.count, 100)
+        XCTAssertEqual(detail.checks.first?.name, "lint")
+        XCTAssertEqual(detail.checks.first?.state, .failing)
+    }
+
     func testGitHubDetailMapsMergeabilityAndEveryCheckConclusion() async throws {
         try Fixture.stub("github/pull")
         try Fixture.stub("github/pull-reviews")

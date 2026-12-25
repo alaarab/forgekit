@@ -43,7 +43,17 @@ extension GitHubHTTPTransport {
     public func checkRuns(owner: String, repo: String, sha: String) async throws -> [GitHubCheckRunDTO] {
         let path = try Self.repoPath(owner: owner, repo: repo)
             + "/commits/" + Self.encodePath(sha) + "/check-runs?per_page=100"
-        return try await get(path, as: GitHubCheckRunsPage.self).checkRuns
+        var checks: [GitHubCheckRunDTO] = []
+        var page = 1
+        repeat {
+            try Task.checkCancellation()
+            let result = try await get(page == 1 ? path : path + "&page=\(page)", as: GitHubCheckRunsPage.self)
+            checks += result.checkRuns
+            if result.checkRuns.count < 100 { break }
+            if let total = result.totalCount, checks.count >= total { break }
+            page += 1
+        } while true
+        return checks
     }
 
     /// Returns the raw answer: 409 means the head moved and 405 means a
