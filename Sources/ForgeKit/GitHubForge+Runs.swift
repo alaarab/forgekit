@@ -193,26 +193,16 @@ extension GitHubForge {
         guard job.run.repo.host == host else {
             return AsyncThrowingStream { $0.finish(throwing: ForgeError.invalidHost) }
         }
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    var status = job.status
-                    while !status.isTerminal {
-                        try await Task.sleep(nanoseconds: Self.liveLogPollNanos)
-                        let detail = try await self.run(in: job.run.repo, id: job.run.runID)
-                        status = detail.jobs.first { $0.jobID == job.jobID }?.status ?? detail.run.status
-                    }
-                    let text = try await self.log(of: job)
-                    if !text.isEmpty { continuation.yield(.text(text)) }
-                    continuation.yield(.finished(status))
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
+        return watchStream { continuation in
+            var status = job.status
+            while !status.isTerminal {
+                try await Task.sleep(nanoseconds: Self.liveLogPollNanos)
+                let detail = try await self.run(in: job.run.repo, id: job.run.runID)
+                status = detail.jobs.first { $0.jobID == job.jobID }?.status ?? detail.run.status
             }
-            continuation.onTermination = { _ in task.cancel() }
+            let text = try await self.log(of: job)
+            if !text.isEmpty { continuation.yield(.text(text)) }
+            continuation.yield(.finished(status))
         }
     }
 }

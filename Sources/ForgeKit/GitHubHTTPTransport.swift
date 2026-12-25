@@ -18,7 +18,9 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     private let session: URLSession
     private var token: String?
-    private var watchers = ForgeWatchers()
+    private var generation = UUID()
+    @TaskLocal private static var operationGeneration: UUID?
+    nonisolated let watchers = ForgeWatchers()
     /// Runs before every request; throwing refuses it. An app's demo mode
     /// uses this to keep sample screens off the network.
     private let preflight: (@Sendable () throws -> Void)?
@@ -46,22 +48,23 @@ public actor GitHubHTTPTransport: GitHubTransport {
     }
 
     public func setToken(_ token: String?) {
-        if self.token != token { watchers.signOut() }
+        if self.token != token {
+            generation = UUID()
+            watchers.signOut()
+        }
         self.token = token
         // An ETag belongs to what the old token could see.
         etags.removeAll()
     }
 
-    func withWatch<State: Sendable>(
-        _ continuation: AsyncThrowingStream<State, Error>.Continuation,
-        work: @Sendable () async throws -> Void
-    ) async throws {
-        try Task.checkCancellation()
-        guard token != nil else { throw ForgeError.notSignedIn }
-        let id = UUID()
-        watchers.track(id, continuation)
-        defer { watchers.remove(id) }
-        try await work()
+    /// Keep an operation's account across actor hops, including the gap
+    /// between reading a pull's node ID and submitting its mutation.
+    func withCredential<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
+        let expected = Self.operationGeneration ?? generation
+        guard generation == expected else { throw GitHubError.notAuthenticated }
+        let result = try await Self.$operationGeneration.withValue(expected, operation: work)
+        guard generation == expected else { throw GitHubError.notAuthenticated }
+        return result
     }
 
     // MARK: - Request plumbing
@@ -133,8 +136,11 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     private func makeRequest(_ path: String, method: String, accept: String,
                              etagKey: String?, body: Data?) throws -> URLRequest {
+        try Task.checkCancellation()
         try preflight?()
-        guard let token else { throw GitHubError.notAuthenticated }
+        guard let token, Self.operationGeneration.map({ $0 == generation }) ?? true else {
+            throw GitHubError.notAuthenticated
+        }
         // Not appendingPathComponent — several paths carry query strings
         // ("?recursive=1"), which it would percent-encode.
         guard let url = URL(string: path, relativeTo: Self.apiBase)?.absoluteURL,

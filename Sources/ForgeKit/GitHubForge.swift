@@ -49,21 +49,27 @@ public struct GitHubForge: Forge {
         finished: @escaping @Sendable (State) -> Bool,
         read: @escaping @Sendable () async throws -> State
     ) -> AsyncThrowingStream<State, Error> {
-        ForgeWatchers.stream { continuation in
-            if let transport = base as? GitHubHTTPTransport {
-                try await transport.withWatch(continuation) {
-                    try await poller.poll(into: continuation, finished: finished, read: read)
-                }
-            } else {
-                try await poller.poll(into: continuation, finished: finished, read: read)
-            }
+        watchStream { continuation in
+            try await poller.poll(into: continuation, finished: finished, read: read)
+        }
+    }
+
+    func watchStream<State: Sendable>(
+        _ work: @escaping @Sendable (AsyncThrowingStream<State, Error>.Continuation) async throws -> Void
+    ) -> AsyncThrowingStream<State, Error> {
+        let watchers = (base as? GitHubHTTPTransport)?.watchers ?? ForgeWatchers()
+        return watchers.stream { continuation in
+            try await github { try await work(continuation) }
         }
     }
 
     /// Runs requests made on `base` directly and rethrows what they fail with
     /// as `ForgeError`, as `client` does for the rest.
-    func github<T>(_ work: () async throws -> T) async throws -> T {
+    func github<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
         do {
+            if let transport = base as? GitHubHTTPTransport {
+                return try await transport.withCredential(work)
+            }
             return try await work()
         } catch {
             throw GitHubMappedTransport.forgeError(error)

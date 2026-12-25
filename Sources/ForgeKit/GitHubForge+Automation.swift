@@ -67,8 +67,8 @@ extension GitHubForge {
                                 expectedHeadSHA: String) async throws {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try automationTransport()
-        let id = try await nodeID(of: pull)
         try await github {
+            let id = try await nodeID(of: pull)
             try await transport.setPullAutoMerge(pullNodeID: id, method: method,
                                                  expectedHeadSHA: expectedHeadSHA)
         }
@@ -77,8 +77,8 @@ extension GitHubForge {
     public func disableAutoMerge(_ pull: ForgePullRequest) async throws {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try automationTransport()
-        let id = try await nodeID(of: pull)
         try await github {
+            let id = try await nodeID(of: pull)
             try await transport.setPullAutoMerge(pullNodeID: id, method: nil, expectedHeadSHA: nil)
         }
     }
@@ -95,7 +95,9 @@ extension GitHubForge {
     public func markReady(_ pull: ForgePullRequest) async throws {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try automationTransport()
-        let id = try await nodeID(of: pull)
-        try await github { try await transport.markPullReady(pullNodeID: id) }
+        try await github {
+            let id = try await nodeID(of: pull)
+            try await transport.markPullReady(pullNodeID: id)
+        }
     }
 }

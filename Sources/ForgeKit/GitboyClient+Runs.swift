@@ -340,23 +340,21 @@ extension GitboyClient {
     }
 
     nonisolated func watch(_ run: ForgeRun, poller: ForgePoller) -> AsyncThrowingStream<ForgeRunDetail, Error> {
-        ForgeWatchers.stream { continuation in
+        watchers.stream { continuation in
             guard run.repo.host == self.host else { throw ForgeError.invalidHost }
-            try await self.withWatch(continuation) {
-                #if os(Linux)
+            #if os(Linux)
+            try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
+                try await self.run(in: run.repo, id: run.runID)
+            }
+            #else
+            do {
+                try await self.streamRun(run, into: continuation, poller: poller)
+            } catch is GitboyRunEventsUnavailable {
                 try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
                     try await self.run(in: run.repo, id: run.runID)
                 }
-                #else
-                do {
-                    try await self.streamRun(run, into: continuation, poller: poller)
-                } catch is GitboyRunEventsUnavailable {
-                    try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
-                        try await self.run(in: run.repo, id: run.runID)
-                    }
-                }
-                #endif
             }
+            #endif
         }
     }
 
@@ -366,11 +364,9 @@ extension GitboyClient {
         guard job.run.repo.host == host else {
             return AsyncThrowingStream { $0.finish(throwing: ForgeError.invalidHost) }
         }
-        let (stream, continuation) = AsyncThrowingStream<ForgeLogEvent, Error>.makeStream()
-        let id = UUID()
-        let worker = Task { await self.streamLog(id: id, of: job, into: continuation) }
-        continuation.onTermination = { _ in worker.cancel() }
-        return stream
+        return watchers.stream { continuation in
+            try await self.streamLog(of: job, into: continuation)
+        }
     }
 }
 
@@ -449,6 +445,7 @@ extension GitboyClient {
 
         var parser = ForgeSSEParser()
         for try await byte in bytes {
+            try Task.checkCancellation()
             guard let event = try parser.feed(byte) else { continue }
             if try forward(event, into: continuation, lastNext: &lastNext) { return true }
         }
@@ -497,62 +494,26 @@ extension GitboyClient {
         }
     }
 
-    private func streamLog(id: UUID, of job: ForgeJob,
-                           into continuation: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation) async {
-        guard !job.jobID.isEmpty else {
-            continuation.finish(throwing: ForgeError.invalidResponse)
-            return
-        }
-        // Held so `invalidate()` can end this stream and its task: finishing the
-        // continuation runs `onTermination`, which cancels the worker.
-        guard !invalidated else {
-            continuation.finish(throwing: ForgeError.notSignedIn)
-            return
-        }
-        logStreams[id] = continuation
-        defer { logStreams[id] = nil }
-        do {
-            var next = 0
-            // A dropped connection is retried once. A stream the server closed
-            // on its time limit is not a failure and is always picked up again.
-            var failures = 0
-            while true {
-                guard !Task.isCancelled else {
-                    continuation.finish()
-                    return
-                }
-                // A reconnect after `invalidate()` is signed out, not retried
-                // with the token this stream started with.
-                guard !invalidated else { throw ForgeError.notSignedIn }
-                // Read at reconnect time, never a copy taken when the stream
-                // began.
-                let bearer = try authorization()
-                do {
-                    if try await pumpLog(of: job, bearer: bearer, from: next,
-                                         into: continuation, lastNext: &next) {
-                        return
-                    }
-                    // Ended without `done`.
-                    if failures >= 1 { throw ForgeError.invalidResponse }
-                } catch is GitboyStreamTimeout {
-                    continue
-                } catch {
-                    if Task.isCancelled {
-                        continuation.finish()
-                        return
-                    }
-                    // The server's own refusal is its answer, not a dropped
-                    // socket: only a transport failure is worth one retry.
-                    if error is ForgeError || failures >= 1 { throw error }
-                }
-                failures += 1
+    private func streamLog(of job: ForgeJob,
+                           into continuation: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation) async throws {
+        guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
+        let bearer = try authorization()
+        var next = 0
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                if try await pumpLog(of: job, bearer: bearer, from: next,
+                                     into: continuation, lastNext: &next) { return }
+                if failures >= 1 { throw ForgeError.invalidResponse }
+            } catch is GitboyStreamTimeout {
+                continue
+            } catch let error as ForgeError {
+                throw error
+            } catch {
+                if failures >= 1 { throw ForgeError.invalidResponse }
             }
-        } catch {
-            if let forge = error as? ForgeError {
-                continuation.finish(throwing: forge)
-            } else {
-                continuation.finish(throwing: ForgeError.invalidResponse)
-            }
+            failures += 1
         }
     }
 }

@@ -41,37 +41,39 @@ struct ForgePoller: Sendable {
 }
 
 /// Active watches owned by the client whose credentials they use.
-struct ForgeWatchers {
+final class ForgeWatchers: @unchecked Sendable {
+    // Stream creation is synchronous. Register before returning so a token
+    // change also ends a worker that has not reached its first request yet.
+    private let lock = NSLock()
     private var active: [UUID: @Sendable () -> Void] = [:]
 
-    mutating func track<State>(_ id: UUID, _ continuation: AsyncThrowingStream<State, Error>.Continuation) {
-        active[id] = { continuation.finish(throwing: ForgeError.notSignedIn) }
-    }
-
-    mutating func remove(_ id: UUID) {
-        active[id] = nil
-    }
-
-    mutating func signOut() {
-        let watches = active
-        active.removeAll()
+    func signOut() {
+        let watches = lock.withLock {
+            defer { active.removeAll() }
+            return active
+        }
         for finish in watches.values { finish() }
     }
 
-    static func stream<State: Sendable>(
+    func stream<State: Sendable>(
         _ work: @escaping @Sendable (AsyncThrowingStream<State, Error>.Continuation) async throws -> Void
     ) -> AsyncThrowingStream<State, Error> {
         AsyncThrowingStream { continuation in
-            let worker = Task {
-                do {
-                    try Task.checkCancellation()
-                    try await work(continuation)
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: Task.isCancelled ? nil : error)
+            let id = UUID()
+            lock.withLock {
+                active[id] = { continuation.finish(throwing: ForgeError.notSignedIn) }
+                let worker = Task {
+                    defer { self.lock.withLock { self.active[id] = nil } }
+                    do {
+                        try Task.checkCancellation()
+                        try await work(continuation)
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: Task.isCancelled ? nil : error)
+                    }
                 }
+                continuation.onTermination = { _ in worker.cancel() }
             }
-            continuation.onTermination = { _ in worker.cancel() }
         }
     }
 }

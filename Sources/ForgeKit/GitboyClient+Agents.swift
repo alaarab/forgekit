@@ -154,11 +154,9 @@ extension GitboyClient {
 
     nonisolated func watch(_ session: ForgeAgentSession,
                            poller: ForgePoller) -> AsyncThrowingStream<ForgeAgentSession, Error> {
-        ForgeWatchers.stream { continuation in
-            try await self.withWatch(continuation) {
-                try await poller.poll(into: continuation, finished: { !$0.status.isActive }) {
-                    try await self.readSession(session)
-                }
+        watchers.stream { continuation in
+            try await poller.poll(into: continuation, finished: { !$0.status.isActive }) {
+                try await self.readSession(session)
             }
         }
     }

@@ -27,6 +27,25 @@ final class ForgeRunsTests: XCTestCase {
                   webURL: URL(string: "https://gitboy.example.com/octo/app")!)
     }
 
+    func testChangingAccountsEndsLiveLogBeforeDeliveryOrReconnect() async throws {
+        let client = makeGitboy()
+        StubURLProtocol.stub("jobs/j-build-2/log/stream", status: 200, body: "event: done\ndata: {\"status\":\"timeout\"}\n\n") {
+            let changed = DispatchSemaphore(value: 0)
+            Task {
+                await client.setToken("second")
+                changed.signal()
+            }
+            XCTAssertEqual(changed.wait(timeout: .now() + 3), .success)
+        }
+        StubURLProtocol.stub("jobs/j-build-2/log/stream", status: 403)
+        var events = client.liveLog(of: makeJob(run: makeRun())).makeAsyncIterator()
+        do {
+            _ = try await events.next()
+            XCTFail("Expected the previous account's log to end")
+        } catch ForgeError.notSignedIn {}
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
     private func makeGitboy() -> GitboyClient {
         GitboyClient(host: .testGitboy, token: "test-token", session: StubURLProtocol.session())
     }

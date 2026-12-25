@@ -321,6 +321,25 @@ extension ForgeAutomationTests {
         """)
     }
 
+    func testAccountChangeDuringNodeLookupPreventsMutationEvenAfterSwitchingBack() async {
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "first")
+        let github = GitHubForge(client: transport)
+        StubURLProtocol.stub("pulls/7", status: 200, body: #"{"number":7,"title":"Test","node_id":"PR_test"}"#) {
+            let switched = DispatchSemaphore(value: 0)
+            Task {
+                await transport.setToken("second")
+                await transport.setToken("first")
+                switched.signal()
+            }
+            XCTAssertEqual(switched.wait(timeout: .now() + 3), .success)
+        }
+        let error = await forgeError {
+            try await github.enableAutoMerge(self.pull(.github), method: .merge, expectedHeadSHA: self.headSHA)
+        }
+        XCTAssertEqual(error, .notSignedIn)
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
+    }
+
     func testGitHubQueuesAMergeThroughGraphQLWithThePullRequestsNodeID() async throws {
         stubGitHubPull()
         StubURLProtocol.stub("api.github.com/graphql", status: 200,

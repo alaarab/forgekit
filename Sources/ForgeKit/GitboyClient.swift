@@ -257,13 +257,8 @@ public actor GitboyClient: Forge {
     /// Internal, not private: the pulls extension in another file reads these.
     let transport: GitboyTransport
     var token: String?
-    private var watchers = ForgeWatchers()
-    /// The live-log streams this client started, so `invalidate()` can end
-    /// them. Internal for the runs extension that registers and clears them.
-    var logStreams: [UUID: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation] = [:]
-    /// Set by `invalidate()`: a stream that starts after it never connects, and
-    /// one already running must not reconnect with the token it began with.
-    var invalidated = false
+    nonisolated let watchers = ForgeWatchers()
+    private var invalidated = false
 
     public init(host: ForgeHost, token: String?, session: URLSession = GitHubHTTPTransport.privateSession()) {
         self.host = host
@@ -283,11 +278,6 @@ public actor GitboyClient: Forge {
         invalidated = true
         token = nil
         watchers.signOut()
-        let live = Array(logStreams.values)
-        logStreams.removeAll()
-        for continuation in live {
-            continuation.finish(throwing: ForgeError.notSignedIn)
-        }
     }
 
     public func currentUser() async throws -> ForgeUser {
@@ -321,19 +311,8 @@ public actor GitboyClient: Forge {
         return ForgePage(items: repos, next: next)
     }
 
-    func withWatch<State: Sendable>(
-        _ continuation: AsyncThrowingStream<State, Error>.Continuation,
-        work: @Sendable () async throws -> Void
-    ) async throws {
-        try Task.checkCancellation()
-        _ = try authorization()
-        let id = UUID()
-        watchers.track(id, continuation)
-        defer { watchers.remove(id) }
-        try await work()
-    }
-
     func authorization() throws -> String {
+        try Task.checkCancellation()
         guard let token, !token.isEmpty else { throw ForgeError.notSignedIn }
         return token
     }
