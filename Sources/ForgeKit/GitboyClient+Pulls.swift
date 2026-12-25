@@ -467,9 +467,7 @@ extension GitboyClient {
         ]
         if method == .rebase {
             // gitboy refuses a rebase that doesn't pin the target commit too.
-            if let baseSHA = try? await targetSHA(pull, repoPath: base, bearer: bearer) {
-                payload["expected_base_sha"] = baseSHA
-            }
+            payload["expected_base_sha"] = try await targetSHA(pull, repoPath: base, bearer: bearer)
         }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (data, http) = try await transport.send(
@@ -477,8 +475,11 @@ extension GitboyClient {
             method: "POST", body: body, bearer: bearer, validate: false)
 
         if (200..<300).contains(http.statusCode) {
-            let response = try? JSONDecoder().decode(GitboyMergeResponse.self, from: data)
-            return .merged(sha: response?.mergeCommitSHA)
+            guard let response = try? JSONDecoder().decode(GitboyMergeResponse.self, from: data) else {
+                throw ForgeError.invalidResponse
+            }
+            return try .confirmed(merged: response.merged, sha: response.mergeCommitSHA,
+                                  message: GitboyTransport.message(from: data))
         }
         let error = GitboyTransport.error(status: http.statusCode, headers: http, data: data)
         guard case .conflict(let message) = error else { throw error }
@@ -502,12 +503,14 @@ extension GitboyClient {
     }
 
     /// The pull request's target commit, read for a rebase merge that must pin
-    /// it. nil when the detail can't be read or carries no `base_sha`.
+    /// it. Refuse to post if the target cannot be established.
     private func targetSHA(_ pull: ForgePullRequest, repoPath: String,
-                           bearer: String) async throws -> String? {
+                           bearer: String) async throws -> String {
         let (detail, _) = try await transport.send("\(repoPath)/pulls/\(pull.number)", bearer: bearer)
         let baseSHA = ((try? JSONSerialization.jsonObject(with: detail)) as? [String: Any])?["base_sha"] as? String
-        guard let baseSHA, !baseSHA.isEmpty else { return nil }
+        guard let baseSHA, !baseSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ForgeError.invalidResponse
+        }
         return baseSHA
     }
 

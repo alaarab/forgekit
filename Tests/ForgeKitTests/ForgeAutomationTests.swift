@@ -376,6 +376,20 @@ extension ForgeAutomationTests {
         XCTAssertEqual(variables, ["id": "PR_kwDOexample", "method": "SQUASH", "oid": headSHA])
     }
 
+    func testMalformedGraphQLSuccessIsNotAQueuedMerge() async {
+        for body in ["not json", "{}", #"{"data":null}"#, #"{"data":{}}"#,
+                     #"{"data":{"enablePullRequestAutoMerge":null}}"#, #"{"data":{"other":{}}}"#] {
+            StubURLProtocol.reset()
+            stubGitHubPull()
+            StubURLProtocol.stub("api.github.com/graphql", status: 200, body: body)
+            let error = await forgeError {
+                try await self.makeGitHub().enableAutoMerge(self.pull(.github), method: .merge,
+                                                           expectedHeadSHA: self.headSHA)
+            }
+            XCTAssertEqual(error, .invalidResponse, body)
+        }
+    }
+
     /// GitHub answers a refused mutation with 200 and an `errors` list.
     func testGitHubRefusedMutationIsAnErrorInGitHubsWords() async {
         stubGitHubPull()

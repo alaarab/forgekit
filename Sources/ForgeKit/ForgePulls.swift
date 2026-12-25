@@ -203,6 +203,17 @@ public enum ForgeMergeOutcome: Equatable, Sendable {
     case merged(sha: String?)
     case refused([String])
     case headMoved
+
+    /// Some servers return the merge commit without a separate success flag.
+    static func confirmed(merged: Bool?, sha: String?, message: String?) throws -> Self {
+        if merged == false {
+            let reason = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return .refused([reason.isEmpty ? "The pull request could not be merged." : reason])
+        }
+        let commit = sha?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard merged == true || !commit.isEmpty else { throw ForgeError.invalidResponse }
+        return .merged(sha: commit.isEmpty ? nil : commit)
+    }
 }
 
 /// A pull request's changes as one unified diff (`git diff` text). `headSHA`

@@ -271,6 +271,26 @@ extension ForgePullsTests {
 // MARK: - gitboy merge and review
 
 extension ForgePullsTests {
+    func testMergeNeedsConfirmationEvenOnHTTP200() async throws {
+        let cases: [(any Forge, ForgePullRequest)] = [(makeGitboy(), gitboyPull(number: 7)),
+                                                      (makeGitHub(), githubPull(number: 7))]
+        for (forge, pull) in cases {
+            for body in ["not json", "{}", #"{"merged":"yes"}"#] {
+                StubURLProtocol.reset()
+                StubURLProtocol.stub("pulls/7/merge", status: 200, body: body)
+                do {
+                    _ = try await forge.merge(pull, method: .merge, expectedHeadSHA: "head")
+                    XCTFail("Expected an invalid merge result")
+                } catch ForgeError.invalidResponse {}
+            }
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("pulls/7/merge", status: 200,
+                                 body: #"{"merged":false,"message":"Blocked","sha":"old","merge_commit_sha":"old"}"#)
+            let outcome = try await forge.merge(pull, method: .merge, expectedHeadSHA: "head")
+            XCTAssertEqual(outcome, .refused(["Blocked"]))
+        }
+    }
+
     func testGitboyMergeReturnsTheMergeCommit() async throws {
         try Fixture.stub("gitboy/pull-merge")
 
@@ -293,6 +313,7 @@ extension ForgePullsTests {
     }
 
     func testGitboyMergeReportsAHeadThatMoved() async throws {
+        try Fixture.stub("gitboy/pull")
         try Fixture.stub("gitboy/error-merge-head")
 
         let outcome = try await makeGitboy().merge(gitboyPull(number: 7), method: .rebase,
@@ -319,6 +340,25 @@ extension ForgePullsTests {
                                                    expectedHeadSHA: "head-sha")
         XCTAssertEqual(outcome, .refused(["The head branch is behind main",
                                           "A successful pipeline is required"]))
+    }
+
+    func testRebaseStopsWhenTheTargetLookupFailsOrLacksASha() async throws {
+        for (status, body) in [(429, "{}"), (403, "{}"), (200, "{}"), (200, #"{"base_sha":" "}"#)] {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("pulls/7", status: status, body: body)
+            do {
+                _ = try await makeGitboy().merge(gitboyPull(number: 7), method: .rebase, expectedHeadSHA: "head")
+                XCTFail("Merged without a target")
+            } catch let error as ForgeError {
+                switch status {
+                case 429: XCTAssertEqual(error, .rateLimited(until: nil))
+                case 403:
+                    guard case .unauthorized = error else { return XCTFail("Lost the lookup refusal") }
+                default: XCTAssertEqual(error, .invalidResponse)
+                }
+            }
+            XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
+        }
     }
 
     func testGitboyRebaseMergePinsTheTargetCommit() async throws {

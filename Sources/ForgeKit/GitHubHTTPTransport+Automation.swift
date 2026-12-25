@@ -44,7 +44,7 @@ extension GitHubHTTPTransport: GitHubPullAutomationTransport {
             mutation($id: ID!) {
               disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
             }
-            """, variables: ["id": pullNodeID])
+            """, result: "disablePullRequestAutoMerge", variables: ["id": pullNodeID])
             return
         }
         guard let expectedHeadSHA,
@@ -58,7 +58,7 @@ extension GitHubHTTPTransport: GitHubPullAutomationTransport {
             clientMutationId
           }
         }
-        """, variables: variables)
+        """, result: "enablePullRequestAutoMerge", variables: variables)
     }
 
     public func markPullReady(pullNodeID: String) async throws {
@@ -66,19 +66,30 @@ extension GitHubHTTPTransport: GitHubPullAutomationTransport {
         mutation($id: ID!) {
           markPullRequestReadyForReview(input: {pullRequestId: $id}) { clientMutationId }
         }
-        """, variables: ["id": pullNodeID])
+        """, result: "markPullRequestReadyForReview", variables: ["id": pullNodeID])
     }
 
     /// One GraphQL mutation. GitHub answers a refused mutation with 200 and
     /// an `errors` list, so that list is read as the failure it is.
-    func graphQL(_ query: String, variables: [String: String]) async throws {
+    private func graphQL(_ query: String, result: String, variables: [String: String]) async throws {
         let body = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
         let (data, http) = try await request("graphql", method: "POST", body: body)
         try Self.ensureOK(http, data: data, method: "POST", path: "graphql")
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        guard let errors = json?["errors"] as? [[String: Any]], let first = errors.first else { return }
-        let message = (first["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        throw GitHubError.http(status: 422, message: message.isEmpty ? "request failed" : message,
-                               method: "POST", path: "graphql")
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw GitHubError.invalidResponse
+        }
+        if let raw = json["errors"] {
+            guard let errors = raw as? [[String: Any]] else { throw GitHubError.invalidResponse }
+            if let first = errors.first {
+                let message = (first["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                throw GitHubError.http(status: 422, message: message.isEmpty ? "request failed" : message,
+                                       method: "POST", path: "graphql")
+            }
+        }
+        guard let payload = json["data"] as? [String: Any] else { throw GitHubError.invalidResponse }
+        // Disabling auto-merge and marking ready also accept the empty
+        // acknowledgement supported by existing transports.
+        if payload.isEmpty && result != "enablePullRequestAutoMerge" { return }
+        guard payload[result] is [String: Any] else { throw GitHubError.invalidResponse }
     }
 }

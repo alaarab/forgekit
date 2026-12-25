@@ -150,8 +150,10 @@ extension GitHubForge {
         let message = Self.message(from: data)
         switch http.statusCode {
         case 200..<300:
-            let result = try? JSONDecoder().decode(GitHubMergeResultDTO.self, from: data)
-            return .merged(sha: result?.sha)
+            guard let result = try? JSONDecoder().decode(GitHubMergeResultDTO.self, from: data) else {
+                throw ForgeError.invalidResponse
+            }
+            return try .confirmed(merged: result.merged, sha: result.sha, message: result.message)
         case 409:
             // The expected head SHA no longer matches: reload and retry.
             return .headMoved
