@@ -521,6 +521,29 @@ final class GitboyDeviceFlowTests: XCTestCase {
         }
     }
 
+    func testDeviceWaitStopsAtExpiryWithoutPollingEvenWithAnOversizedInterval() async throws {
+        for interval in [60, 20_000_000_000] {
+            let code = GitboyDeviceCode(deviceCode: "d", userCode: "U", verificationURI: ForgeHost.testGitboy.webBase,
+                                        verificationURIComplete: nil, expiresIn: 5, interval: interval)
+            let start = ContinuousClock().now
+            var time = start
+            let result = try await makeFlow().waitForAuthorization(code, now: { time }) { wake in
+                XCTAssertEqual(wake, start.advanced(by: .seconds(5)))
+                time = wake
+            }
+            XCTAssertEqual(result, .expired)
+        }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testSlowDownCannotOverflow() async throws {
+        StubURLProtocol.stub("auth/device/token", status: 400, body: #"{"error":"slow_down"}"#)
+        do {
+            _ = try await makeFlow().poll(deviceCode: "d", currentInterval: .max)
+            XCTFail("Expected an unrepresentable interval to be refused")
+        } catch ForgeError.invalidResponse {}
+    }
+
     /// RFC 8628: the interval may be left out (5 seconds), and `slow_down`
     /// without one adds 5 seconds to the interval in use.
     func testIntervalDefaultsAndSlowDownAddsFiveSeconds() async throws {

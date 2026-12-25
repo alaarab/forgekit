@@ -172,8 +172,10 @@ public struct GitboyDeviceFlow: Sendable {
             switch failure.error {
             case "authorization_pending": return .pending
             case "slow_down":
-                return .slowDown(interval: failure.interval
-                                 ?? (currentInterval.map { $0 + 5 } ?? Self.defaultSlowDownInterval))
+                if let interval = failure.interval { return .slowDown(interval: interval) }
+                let (slower, overflow) = (currentInterval ?? 0).addingReportingOverflow(Self.defaultSlowDownInterval)
+                guard !overflow else { throw ForgeError.invalidResponse }
+                return .slowDown(interval: slower)
             case "access_denied": return .denied
             case "expired_token", "invalid_grant": return .expired
             default: throw ForgeError.invalidResponse
@@ -187,17 +189,30 @@ public struct GitboyDeviceFlow: Sendable {
     /// expiry; `slow_down` replaces the interval, per RFC 8628. Cancelling the
     /// task cancels the sleep and this call.
     public func waitForAuthorization(_ code: GitboyDeviceCode) async throws -> PollState {
-        var interval = TimeInterval(max(1, code.interval))
-        let deadline = Date().addingTimeInterval(TimeInterval(max(0, code.expiresIn)))
-        while Date() < deadline {
-            try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-            switch try await poll(deviceCode: code.deviceCode, currentInterval: Int(interval)) {
+        let clock = ContinuousClock()
+        return try await waitForAuthorization(code, now: { clock.now }, sleep: { try await clock.sleep(until: $0) })
+    }
+
+    func waitForAuthorization(_ code: GitboyDeviceCode, now: () -> ContinuousClock.Instant,
+                              sleep: (ContinuousClock.Instant) async throws -> Void) async throws -> PollState {
+        guard code.expiresIn > 0 else { return .expired }
+        guard code.expiresIn <= Int64.max / 1_000_000_000 else { throw ForgeError.invalidResponse }
+        let deadline = now().advanced(by: .seconds(code.expiresIn))
+        var interval = max(1, code.interval)
+        var current = now()
+        while current < deadline {
+            let next = current.advanced(by: .seconds(min(interval, code.expiresIn)))
+            try await sleep(min(next, deadline))
+            try Task.checkCancellation()
+            guard now() < deadline else { return .expired }
+            switch try await poll(deviceCode: code.deviceCode, currentInterval: interval) {
             case .authorized(let credential): return .authorized(credential)
-            case .pending: continue
-            case .slowDown(let newInterval): interval = TimeInterval(max(1, newInterval))
+            case .pending: break
+            case .slowDown(let newInterval): interval = max(1, newInterval)
             case .expired: return .expired
             case .denied: return .denied
             }
+            current = now()
         }
         return .expired
     }
