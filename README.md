@@ -258,7 +258,9 @@ consumer's task to stop the underlying work.
 
 For paginated lists, append each `ForgePage` to a `ForgePagedList` and use its
 `nextCursor` to fetch more. Refresh with the first page to update the top of the
-list while keeping later pages. Items are deduplicated by ID.
+list while keeping later rows visible. If the first page ends on a different
+item, continue from the new `nextCursor` to pick up displaced rows. Items are
+deduplicated by ID.
 
 ## Demo mode and UI tests
 
