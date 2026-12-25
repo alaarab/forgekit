@@ -190,9 +190,9 @@ public actor GitHubHTTPTransport: GitHubTransport {
     /// would relabel every permissions 403 as a rate limit.
     public static func rateLimitError(_ http: HTTPURLResponse, data: Data) -> GitHubError? {
         let reset = http.value(forHTTPHeaderField: "x-ratelimit-reset")
-            .flatMap(TimeInterval.init)
+            .flatMap(forgeRateLimitSeconds)
             .map { Date(timeIntervalSince1970: $0) }
-        let retryAfter = http.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init)
+        let retryAfter = http.value(forHTTPHeaderField: "retry-after").flatMap(forgeRateLimitSeconds)
 
         if http.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0" {
             return .rateLimited(resetAt: reset, retryAfter: retryAfter)

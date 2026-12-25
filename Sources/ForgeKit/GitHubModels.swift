@@ -106,13 +106,12 @@ public enum GitHubError: Error, LocalizedError, Sendable {
         case .shaConflict(let path):
             return "\(path) changed on GitHub while editing."
         case .rateLimited(let resetAt, let retryAfter):
-            if let retryAfter {
+            if let retryAfter, retryAfter >= 0, let seconds = Int(exactly: retryAfter.rounded(.up)) {
                 return "GitHub is throttling requests (secondary rate limit) — retry in "
-                    + Self.wait(Int(retryAfter.rounded(.up))) + "."
+                    + Self.wait(seconds) + "."
             }
-            if let resetAt, resetAt.timeIntervalSinceNow > 0 {
-                return "GitHub rate limit reached — try again in about "
-                    + Self.wait(Int(resetAt.timeIntervalSinceNow.rounded(.up))) + "."
+            if let resetAt, let seconds = Int(exactly: resetAt.timeIntervalSinceNow.rounded(.up)), seconds > 0 {
+                return "GitHub rate limit reached — try again in about " + Self.wait(seconds) + "."
             }
             return "GitHub rate limit reached — try again shortly."
         case .notAuthenticated:

@@ -163,7 +163,7 @@ struct GitboyTransport: Sendable {
             return .conflict(message)
         case 429:
             let until = headers.value(forHTTPHeaderField: "Retry-After")
-                .flatMap(TimeInterval.init)
+                .flatMap(forgeRateLimitSeconds)
                 .map { Date().addingTimeInterval($0) }
             return .rateLimited(until: until)
         default:
