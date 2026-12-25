@@ -15,6 +15,7 @@ extension GitHubForge {
     /// does not narrow it: starting one that has no `workflow_dispatch`
     /// trigger is refused with GitHub's own sentence.
     public func workflows(in repo: ForgeRepo, ref: String?) async throws -> [ForgeWorkflow] {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let transport = try workflowTransport()
         let rows = try await github { try await transport.workflows(owner: repo.owner, repo: repo.name) }
         return rows
@@ -33,6 +34,7 @@ extension GitHubForge {
     /// none to answer with: it shows up in `runs(in:branch:cursor:)` shortly.
     public func start(_ workflow: ForgeWorkflow, ref: String,
                       inputs: [String: String]) async throws -> ForgeRun? {
+        guard workflow.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try workflowTransport()
         try await github {
             try await transport.dispatchWorkflow(owner: workflow.repo.owner, repo: workflow.repo.name,
@@ -63,6 +65,7 @@ extension GitHubForge {
 
     public func enableAutoMerge(_ pull: ForgePullRequest, method: ForgeMergeMethod,
                                 expectedHeadSHA: String) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try automationTransport()
         let id = try await nodeID(of: pull)
         try await github {
@@ -72,6 +75,7 @@ extension GitHubForge {
     }
 
     public func disableAutoMerge(_ pull: ForgePullRequest) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try automationTransport()
         let id = try await nodeID(of: pull)
         try await github {
@@ -80,6 +84,7 @@ extension GitHubForge {
     }
 
     public func updateBranch(of pull: ForgePullRequest, expectedHeadSHA: String) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try automationTransport()
         try await github {
             try await transport.updatePullBranch(owner: pull.repo.owner, repo: pull.repo.name,
@@ -88,6 +93,7 @@ extension GitHubForge {
     }
 
     public func markReady(_ pull: ForgePullRequest) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let transport = try automationTransport()
         let id = try await nodeID(of: pull)
         try await github { try await transport.markPullReady(pullNodeID: id) }

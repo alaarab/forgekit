@@ -408,6 +408,7 @@ extension GitboyPullDTO {
 extension GitboyClient {
     public func pullRequests(in repo: ForgeRepo, state: ForgeStateFilter,
                              cursor: String?) async throws -> ForgePage<ForgePullRequest> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         var query = [
             // `paginated=true` asks for {items, next_cursor}; an older gitboy
             // ignores it and answers a bare array, which decodes the same.
@@ -430,6 +431,7 @@ extension GitboyClient {
     }
 
     public func pullRequest(in repo: ForgeRepo, number: Int) async throws -> ForgePullRequestDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = Self.repoPath(repo)
         let (data, _) = try await transport.send("\(base)/pulls/\(number)", bearer: bearer)
@@ -456,6 +458,7 @@ extension GitboyClient {
 
     public func merge(_ pull: ForgePullRequest, method: ForgeMergeMethod,
                       expectedHeadSHA: String) async throws -> ForgeMergeOutcome {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = Self.repoPath(pull.repo)
         var payload: [String: Any] = [
@@ -510,6 +513,7 @@ extension GitboyClient {
 
     public func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict,
                        body: String, expectedHeadSHA: String) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = Self.repoPath(pull.repo)
         // The head the review was written against, straight into the endpoint's
@@ -543,6 +547,7 @@ extension GitboyClient {
     /// Unlike the comments an issue detail carries, a refusal here is thrown:
     /// the caller asked for the conversation, not for decoration.
     public func comments(on pull: ForgePullRequest) async throws -> [ForgeComment] {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let (data, _) = try await transport.send(
             "\(Self.repoPath(pull.repo))/issues/\(pull.number)/comments", bearer: bearer)
@@ -557,6 +562,7 @@ extension GitboyClient {
     }
 
     public func diff(of pull: ForgePullRequest) async throws -> ForgePullDiff {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let (data, _) = try await transport.send(
             "\(Self.repoPath(pull.repo))/pulls/\(pull.number)/diff", bearer: bearer)

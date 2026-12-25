@@ -84,6 +84,7 @@ extension GitHubForge {
 
     public func pullRequests(in repo: ForgeRepo, state: ForgeStateFilter,
                              cursor: String?) async throws -> ForgePage<ForgePullRequest> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let page = max(1, Int(cursor ?? "") ?? 1)
         let rows = try await client.listPulls(owner: repo.owner, repo: repo.name,
                                               state: state, page: page,
@@ -94,6 +95,7 @@ extension GitHubForge {
     }
 
     public func pullRequest(in repo: ForgeRepo, number: Int) async throws -> ForgePullRequestDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.pull(owner: repo.owner, repo: repo.name, number: number)
         let reviews = try await client.pullReviews(owner: repo.owner, repo: repo.name, number: number)
         let headSHA = dto.head?.sha ?? ""
@@ -135,6 +137,7 @@ extension GitHubForge {
 
     public func merge(_ pull: ForgePullRequest, method: ForgeMergeMethod,
                       expectedHeadSHA: String) async throws -> ForgeMergeOutcome {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let owner = pull.repo.owner
         let name = pull.repo.name
         let (data, http) = try await client.mergePull(owner: owner, repo: name,
@@ -160,6 +163,7 @@ extension GitHubForge {
 
     public func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict,
                        body: String, expectedHeadSHA: String) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         try await client.submitPullReview(owner: pull.repo.owner,
                                           repo: pull.repo.name,
                                           number: pull.number,
@@ -175,12 +179,14 @@ extension GitHubForge {
     /// GitHub keeps a pull request's conversation as issue comments under the
     /// number the two share. Review comments on the diff are not part of it.
     public func comments(on pull: ForgePullRequest) async throws -> [ForgeComment] {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let rows = try await client.issueComments(owner: pull.repo.owner, repo: pull.repo.name,
                                                   number: pull.number)
         return rows.map { $0.forgeComment }
     }
 
     public func comment(on pull: ForgePullRequest, body: String) async throws -> ForgeComment {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.createIssueComment(owner: pull.repo.owner, repo: pull.repo.name,
                                                       number: pull.number, body: body)
         return dto.forgeComment
@@ -188,6 +194,7 @@ extension GitHubForge {
 
     /// GitHub's diff does not say which commit it was computed at.
     public func diff(of pull: ForgePullRequest) async throws -> ForgePullDiff {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let text = try await client.pullDiff(owner: pull.repo.owner, repo: pull.repo.name,
                                              number: pull.number)
         return ForgePullDiff(text: text, headSHA: nil)

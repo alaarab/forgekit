@@ -135,6 +135,7 @@ extension GitboyClient {
     }
 
     public func agentSessions(on issue: ForgeIssue) async throws -> [ForgeAgentSession] {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let (data, _) = try await transport.send(Self.agentSessionsPath(issue), bearer: bearer)
         return try sessions(from: data, issue: issue)
@@ -163,6 +164,7 @@ extension GitboyClient {
     }
 
     private func readSession(_ session: ForgeAgentSession) async throws -> ForgeAgentSession {
+        guard session.host == host else { throw ForgeError.invalidHost }
         let parts = (session.repository ?? "").split(separator: "/", omittingEmptySubsequences: false)
         let path: String
         if parts.count == 2, parts.allSatisfy({ !$0.isEmpty }), let number = session.issueNumber {
@@ -193,6 +195,7 @@ extension GitboyClient {
 
     public func startAgentSession(on issue: ForgeIssue, computer: ForgeComputer,
                                   harness: String) async throws -> ForgeAgentSession {
+        guard issue.repo.host == host, computer.runner.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let payload = try JSONSerialization.data(withJSONObject: [
             "runner_id": computer.runner.runnerID,
@@ -214,6 +217,7 @@ extension GitboyClient {
     }
 
     public func cancel(_ session: ForgeAgentSession) async throws -> ForgeAgentSession {
+        guard session.host == host else { throw ForgeError.invalidHost }
         // The cancel route is scoped to the session's repository and issue.
         let parts = (session.repository ?? "").split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),

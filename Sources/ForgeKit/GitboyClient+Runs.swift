@@ -242,6 +242,7 @@ extension GitboyRunJobDTO {
 
 extension GitboyClient {
     public func runs(in repo: ForgeRepo, branch: String?, cursor: String?) async throws -> ForgePage<ForgeRun> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         var query = [
             // `paginated=true` asks for {items, next_cursor}; an older gitboy
             // ignores it and answers a bare array, which decodes the same.
@@ -266,6 +267,7 @@ extension GitboyClient {
     }
 
     public func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let (data, _) = try await transport.send(
             "\(Self.repoPath(repo))/pipelines/\(Self.runSegment(runID))", bearer: bearer)
@@ -290,6 +292,7 @@ extension GitboyClient {
     }
 
     public func perform(_ action: ForgeRunAction, on run: ForgeRun) async throws {
+        guard run.repo.host == host else { throw ForgeError.invalidHost }
         switch action {
         case .rerunAll:
             throw ForgeError.server(status: 0, message: "gitboy can't re-run a whole pipeline.")
@@ -301,6 +304,7 @@ extension GitboyClient {
     }
 
     public func perform(_ action: ForgeJobAction, on job: ForgeJob) async throws {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
         let endpoint: String
         switch action {
@@ -312,6 +316,7 @@ extension GitboyClient {
     }
 
     public func log(of job: ForgeJob) async throws -> String {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
         let bearer = try authorization()
         // A job route is repo-scoped in gitboy, the same as the pipeline calls.
@@ -336,6 +341,7 @@ extension GitboyClient {
 
     nonisolated func watch(_ run: ForgeRun, poller: ForgePoller) -> AsyncThrowingStream<ForgeRunDetail, Error> {
         ForgeWatchers.stream { continuation in
+            guard run.repo.host == self.host else { throw ForgeError.invalidHost }
             try await self.withWatch(continuation) {
                 #if os(Linux)
                 try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
@@ -357,6 +363,9 @@ extension GitboyClient {
     /// Live log over gitboy's SSE endpoint. The stream is re-opened once, from
     /// the last byte delivered, if the connection drops before `done`.
     public nonisolated func liveLog(of job: ForgeJob) -> AsyncThrowingStream<ForgeLogEvent, Error> {
+        guard job.run.repo.host == host else {
+            return AsyncThrowingStream { $0.finish(throwing: ForgeError.invalidHost) }
+        }
         let (stream, continuation) = AsyncThrowingStream<ForgeLogEvent, Error>.makeStream()
         let id = UUID()
         let worker = Task { await self.streamLog(id: id, of: job, into: continuation) }

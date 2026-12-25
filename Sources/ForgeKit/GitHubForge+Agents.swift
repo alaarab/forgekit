@@ -11,7 +11,8 @@ extension GitHubForge {
             }
         }
         return pollWatch(using: poller, finished: { !$0.status.isActive }) {
-            try await self.github { try await transport.agentSession(session) }
+            guard session.host == self.host else { throw ForgeError.invalidHost }
+            return try await self.github { try await transport.agentSession(session) }
         }
     }
 }

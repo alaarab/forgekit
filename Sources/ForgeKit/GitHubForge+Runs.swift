@@ -105,6 +105,7 @@ extension GitHubForge {
 
     public func runs(in repo: ForgeRepo, branch: String?,
                      cursor: String?) async throws -> ForgePage<ForgeRun> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let page = max(1, Int(cursor ?? "") ?? 1)
         let rows = try await client.workflowRuns(owner: repo.owner, repo: repo.name,
                                                  branch: branch, page: page,
@@ -114,6 +115,7 @@ extension GitHubForge {
     }
 
     public func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.workflowRun(owner: repo.owner, repo: repo.name, runID: runID)
         let run = dto.forgeRun(repo: repo)
         let rows = try await client.workflowRunJobs(owner: repo.owner, repo: repo.name, runID: runID)
@@ -153,6 +155,7 @@ extension GitHubForge {
     }
 
     public func perform(_ action: ForgeRunAction, on run: ForgeRun) async throws {
+        guard run.repo.host == host else { throw ForgeError.invalidHost }
         switch action {
         case .rerunAll:
             try await client.rerunRun(owner: run.repo.owner, repo: run.repo.name, runID: run.runID)
@@ -164,6 +167,7 @@ extension GitHubForge {
     }
 
     public func perform(_ action: ForgeJobAction, on job: ForgeJob) async throws {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         switch action {
         case .retry:
             try await client.rerunJob(owner: job.run.repo.owner, repo: job.run.repo.name, jobID: job.jobID)
@@ -176,6 +180,7 @@ extension GitHubForge {
     }
 
     public func log(of job: ForgeJob) async throws -> String {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         let text = try await client.jobLog(owner: job.run.repo.owner, repo: job.run.repo.name,
                                            jobID: job.jobID)
         return ForgeLogTrim.lastBytes(text)
@@ -185,7 +190,10 @@ extension GitHubForge {
     /// nothing and polls the run every 5 s, then yields the whole log once and
     /// `.finished`. The UI keeps the same two events either way.
     public func liveLog(of job: ForgeJob) -> AsyncThrowingStream<ForgeLogEvent, Error> {
-        AsyncThrowingStream { continuation in
+        guard job.run.repo.host == host else {
+            return AsyncThrowingStream { $0.finish(throwing: ForgeError.invalidHost) }
+        }
+        return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     var status = job.status

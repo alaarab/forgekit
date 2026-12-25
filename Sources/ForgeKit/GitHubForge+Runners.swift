@@ -40,6 +40,7 @@ extension GitHubForge {
     }
 
     public func remove(_ runner: ForgeRunner) async throws {
+        guard runner.host == host else { throw ForgeError.invalidHost }
         try await client.removeRunner(scope: runner.scope, runnerID: runner.runnerID)
     }
 }
