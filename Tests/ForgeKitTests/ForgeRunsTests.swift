@@ -396,6 +396,39 @@ extension ForgeRunsTests {
     #if !os(Linux)
     private var eventsRoute: String { "repos/octo/app/pipelines/7/events" }
 
+    func testIdlePipelineTimeoutsDoNotConsumeDisconnectRetries() async throws {
+        let headers = ["Content-Type": "text/event-stream"]
+        let timeout = "event: done\ndata: {\"status\":\"timeout\"}\n\n"
+        StubURLProtocol.stub(eventsRoute, status: 200, headers: headers, body: """
+        event: pipeline
+        id: initial
+        data: {"iid":7,"status":"running","jobs":[]}
+
+        \(timeout)
+        """)
+        for _ in 0..<8 {
+            StubURLProtocol.stub(eventsRoute, status: 200, headers: headers, body: timeout)
+        }
+        StubURLProtocol.stub(eventsRoute, status: 200, headers: headers, body: """
+        event: pipeline
+        id: final
+        data: {"iid":7,"status":"success","jobs":[]}
+
+        event: done
+        data: {"status":"success"}
+        """)
+        let poller = ForgePoller(sleep: { _ in XCTFail("Unexpected disconnect backoff") })
+        var statuses: [ForgeRunStatus] = []
+        for try await detail in makeGitboy().watch(makeRun(), poller: poller) {
+            statuses.append(detail.run.status)
+        }
+        XCTAssertEqual(statuses, [.running, .success])
+        XCTAssertEqual(StubURLProtocol.requests.count, 10)
+        for request in StubURLProtocol.headers.dropFirst() {
+            XCTAssertEqual(request.first { $0.key.lowercased() == "last-event-id" }?.value, "initial")
+        }
+    }
+
     func testWatchResumesAfterTimeoutAndKeepsJobsAcrossPipelineEvents() async throws {
         StubURLProtocol.stub(eventsRoute, status: 200, headers: ["Content-Type": "text/event-stream"], body: """
         : connected

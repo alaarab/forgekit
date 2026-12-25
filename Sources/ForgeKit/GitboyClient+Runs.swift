@@ -518,7 +518,7 @@ extension GitboyClient {
     }
 }
 
-/// gitboy closed a log stream on its time limit; the job is still running.
+/// gitboy closed a stream on its time limit while work was still running.
 struct GitboyStreamTimeout: Error {}
 
 #if !os(Linux)
@@ -535,6 +535,11 @@ extension GitboyClient {
             do {
                 if try await pumpRun(run, state: &state, into: continuation) { return }
                 disconnect = ForgeError.invalidResponse
+            } catch is GitboyStreamTimeout {
+                // A normal server rotation is a healthy connection, even
+                // when no changes arrived since the last acknowledged ID.
+                retries = 0
+                continue
             } catch ForgeError.rateLimited(let until) {
                 try await poller.waitForRateLimit(until: until, minimum: 1)
                 continue
@@ -597,7 +602,7 @@ private struct GitboyRunWatchState {
     private var previous: ForgeRunDetail?
     private(set) var lastEventID: String?
 
-    /// A nil result leaves this connection open. False asks for a reconnect.
+    /// A nil result leaves this connection open.
     mutating func receive(
         _ event: ForgeSSEEvent, for run: ForgeRun, pending: inout [ForgeSSEEvent],
         into continuation: AsyncThrowingStream<ForgeRunDetail, Error>.Continuation
@@ -614,7 +619,7 @@ private struct GitboyRunWatchState {
                 throw ForgeError.invalidResponse
             }
             switch status.lowercased() {
-            case "timeout": return false
+            case "timeout": throw GitboyStreamTimeout()
             case "access_revoked": throw ForgeError.unauthorized("Access to this pipeline was revoked.")
             case "deleted": throw ForgeError.notFound
             default:
