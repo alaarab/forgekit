@@ -6,7 +6,7 @@ import SwiftUI
 public struct ForgeMarkdownView: View {
     private let blocks: [Block]
 
-    @Environment(\.forgeUITheme) private var theme
+    @ScaledForgeTheme private var theme
     @Environment(\.colorScheme) private var scheme
 
     public init(markdown: String) {

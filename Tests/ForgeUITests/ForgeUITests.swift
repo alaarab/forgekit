@@ -1,5 +1,24 @@
 @testable import ForgeUI
 import XCTest
+#if canImport(SwiftUI) && os(iOS)
+import SwiftUI
+
+extension ForgeUITests {
+    @MainActor
+    func testCodeLineFollowsPreferredTextSize() async throws {
+        func size(_ category: DynamicTypeSize) throws -> CGSize {
+            let line = ForgeCodeLine(text: "let value = 42", language: .swift)
+                .fixedSize()
+                .environment(\.dynamicTypeSize, category)
+            return try XCTUnwrap(ImageRenderer(content: line).uiImage).size
+        }
+        let normal = try size(.large)
+        let larger = try size(.xLarge)
+        XCTAssertGreaterThan(larger.width, normal.width)
+        XCTAssertGreaterThan(larger.height, normal.height)
+    }
+}
+#endif
 
 final class ForgeUITests: XCTestCase {
     func testCombiningScalarsAfterDiffMarkersStayInTheHunk() throws {

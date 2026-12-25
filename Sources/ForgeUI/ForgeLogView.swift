@@ -105,7 +105,7 @@ private struct ForgeLogContent: View {
     var tailRequest: Int?
     var onNearTailChanged: ((Bool) -> Void)?
 
-    @Environment(\.forgeUITheme) private var theme
+    @ScaledForgeTheme private var theme
     @Environment(\.colorScheme) private var scheme
     @State private var collapsed: Set<Int> = []
     @State private var atBottom = true

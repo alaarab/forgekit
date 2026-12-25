@@ -28,6 +28,24 @@ extension ForgeUIColor {
     }
 }
 
+/// Resolve point sizes once for each view so text, attributed spans and
+/// calculated widths such as diff gutters all use the same metrics.
+@propertyWrapper
+struct ScaledForgeTheme: DynamicProperty {
+    @Environment(\.forgeUITheme) private var base
+    @ScaledMetric(relativeTo: .body) private var bodySize: Double = 16
+    @ScaledMetric(relativeTo: .footnote) private var codeSize: Double = 13
+    @ScaledMetric(relativeTo: .title2) private var headingSize: Double = 24
+
+    var wrappedValue: ForgeUITheme {
+        var theme = base
+        theme.bodyFont.size *= bodySize / 16
+        theme.codeFont.size *= codeSize / 13
+        theme.headingFont.size *= headingSize / 24
+        return theme
+    }
+}
+
 extension ForgeUIFont {
     func font(monospaced: Bool = false, bold: Bool = false, italic: Bool = false) -> Font {
         let resolved: Font.Weight

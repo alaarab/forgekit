@@ -38,7 +38,7 @@ struct ForgeCodeLine: View {
     let text: String
     let language: ForgeSyntaxHighlighter.Language
 
-    @Environment(\.forgeUITheme) private var theme
+    @ScaledForgeTheme private var theme
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {

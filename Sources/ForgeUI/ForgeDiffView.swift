@@ -30,7 +30,7 @@ import SwiftUI
 public struct ForgeDiffView: View {
     private let files: [ForgeDiffParser.File]
 
-    @Environment(\.forgeUITheme) private var theme
+    @ScaledForgeTheme private var theme
     @Environment(\.colorScheme) private var scheme
 
     public init(diff: ForgePullDiff) {
