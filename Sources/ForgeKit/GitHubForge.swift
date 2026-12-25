@@ -103,7 +103,7 @@ public struct GitHubForge: Forge {
                           description: nil,
                           isPrivate: repo.isPrivate,
                           defaultBranch: repo.defaultBranch,
-                          isArchived: false,
+                          isArchived: repo.isArchived ?? false,
                           updatedAt: ISO8601Dates.parse(repo.pushedAt),
                           webURL: URL(string: "https://github.com/\(repo.fullName)") ?? host.webBase)
             }

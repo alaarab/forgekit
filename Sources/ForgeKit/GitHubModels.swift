@@ -28,6 +28,7 @@ public struct GitHubRepo: Codable, Equatable, Identifiable, Sendable {
     public let defaultBranch: String
     public let pushedAt: String?
     public let permissions: Permissions?
+    public let isArchived: Bool?
 
     public init(id: Int, fullName: String, name: String, owner: Owner,
                 isPrivate: Bool, defaultBranch: String, pushedAt: String?,
@@ -40,6 +41,7 @@ public struct GitHubRepo: Codable, Equatable, Identifiable, Sendable {
         self.defaultBranch = defaultBranch
         self.pushedAt = pushedAt
         self.permissions = permissions
+        self.isArchived = nil
     }
 
     public struct Owner: Codable, Equatable, Sendable {
@@ -62,6 +64,7 @@ public struct GitHubRepo: Codable, Equatable, Identifiable, Sendable {
         case id, name, owner, permissions
         case fullName = "full_name"
         case isPrivate = "private"
+        case isArchived = "archived"
         case defaultBranch = "default_branch"
         case pushedAt = "pushed_at"
     }
