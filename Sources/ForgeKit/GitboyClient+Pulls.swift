@@ -408,6 +408,7 @@ extension GitboyPullDTO {
 extension GitboyClient {
     public func pullRequests(in repo: ForgeRepo, state: ForgeStateFilter,
                              cursor: String?) async throws -> ForgePage<ForgePullRequest> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         var query = [
             // `paginated=true` asks for {items, next_cursor}; an older gitboy
             // ignores it and answers a bare array, which decodes the same.
@@ -430,6 +431,7 @@ extension GitboyClient {
     }
 
     public func pullRequest(in repo: ForgeRepo, number: Int) async throws -> ForgePullRequestDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = Self.repoPath(repo)
         let (data, _) = try await transport.send("\(base)/pulls/\(number)", bearer: bearer)
@@ -456,6 +458,7 @@ extension GitboyClient {
 
     public func merge(_ pull: ForgePullRequest, method: ForgeMergeMethod,
                       expectedHeadSHA: String) async throws -> ForgeMergeOutcome {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = Self.repoPath(pull.repo)
         var payload: [String: Any] = [
@@ -464,9 +467,7 @@ extension GitboyClient {
         ]
         if method == .rebase {
             // gitboy refuses a rebase that doesn't pin the target commit too.
-            if let baseSHA = try? await targetSHA(pull, repoPath: base, bearer: bearer) {
-                payload["expected_base_sha"] = baseSHA
-            }
+            payload["expected_base_sha"] = try await targetSHA(pull, repoPath: base, bearer: bearer)
         }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (data, http) = try await transport.send(
@@ -474,8 +475,11 @@ extension GitboyClient {
             method: "POST", body: body, bearer: bearer, validate: false)
 
         if (200..<300).contains(http.statusCode) {
-            let response = try? JSONDecoder().decode(GitboyMergeResponse.self, from: data)
-            return .merged(sha: response?.mergeCommitSHA)
+            guard let response = try? JSONDecoder().decode(GitboyMergeResponse.self, from: data) else {
+                throw ForgeError.invalidResponse
+            }
+            return try .confirmed(merged: response.merged, sha: response.mergeCommitSHA,
+                                  message: GitboyTransport.message(from: data))
         }
         let error = GitboyTransport.error(status: http.statusCode, headers: http, data: data)
         guard case .conflict(let message) = error else { throw error }
@@ -499,17 +503,20 @@ extension GitboyClient {
     }
 
     /// The pull request's target commit, read for a rebase merge that must pin
-    /// it. nil when the detail can't be read or carries no `base_sha`.
+    /// it. Refuse to post if the target cannot be established.
     private func targetSHA(_ pull: ForgePullRequest, repoPath: String,
-                           bearer: String) async throws -> String? {
+                           bearer: String) async throws -> String {
         let (detail, _) = try await transport.send("\(repoPath)/pulls/\(pull.number)", bearer: bearer)
         let baseSHA = ((try? JSONSerialization.jsonObject(with: detail)) as? [String: Any])?["base_sha"] as? String
-        guard let baseSHA, !baseSHA.isEmpty else { return nil }
+        guard let baseSHA, !baseSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ForgeError.invalidResponse
+        }
         return baseSHA
     }
 
     public func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict,
                        body: String, expectedHeadSHA: String) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = Self.repoPath(pull.repo)
         // The head the review was written against, straight into the endpoint's
@@ -543,6 +550,7 @@ extension GitboyClient {
     /// Unlike the comments an issue detail carries, a refusal here is thrown:
     /// the caller asked for the conversation, not for decoration.
     public func comments(on pull: ForgePullRequest) async throws -> [ForgeComment] {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let (data, _) = try await transport.send(
             "\(Self.repoPath(pull.repo))/issues/\(pull.number)/comments", bearer: bearer)
@@ -557,6 +565,7 @@ extension GitboyClient {
     }
 
     public func diff(of pull: ForgePullRequest) async throws -> ForgePullDiff {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let (data, _) = try await transport.send(
             "\(Self.repoPath(pull.repo))/pulls/\(pull.number)/diff", bearer: bearer)

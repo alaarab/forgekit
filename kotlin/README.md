@@ -46,8 +46,21 @@ when (val result = flow.waitForAuthorization(code)) {
 
 For GitHub, construct a `ForgeCredential` with `ForgeHost.github` and a token
 supplied by your app. The Keystore-backed store supports multiple accounts and
-keeps encrypted credentials in the app's no-backup directory. `ForgeClient`
+keeps encrypted credentials in the app's no-backup directory. A token without
+a login occupies one account per host, listed with the empty login. Saving
+another such token replaces that account. Saving a named account removes
+the anonymous one on that host. For multiple accounts, set each credential's
+user from the forge's verified login before saving.
+
+`ForgeClient`
 captures one credential, so create a new client when changing accounts.
+
+On `CredentialStoreUnavailable`, keep the saved accounts and retry later.
+On `CredentialStoreCorrupt`, offer to sign in again. After the user confirms
+that all accounts in this namespace can be discarded, call
+`AndroidKeystoreCredentialStore.reset()`. It removes the file and key without
+reading the damaged document. An unsupported format may still be readable
+by a newer app version.
 
 Use `Forge.capabilities` to decide which controls to show. Repository lists,
 runners, workflows and runs, pull requests, issues, and notifications use

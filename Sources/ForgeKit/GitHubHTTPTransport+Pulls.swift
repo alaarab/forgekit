@@ -23,11 +23,13 @@ extension GitHubHTTPTransport {
     /// Every page is read: a pull request re-reviewed past 100 times carries
     /// verdicts on the pages behind the first.
     public func pullReviews(owner: String, repo: String, number: Int) async throws -> [GitHubPullReviewDTO] {
+        let expected = generation
         let base = try Self.repoPath(owner: owner, repo: repo) + "/pulls/\(number)/reviews"
         var reviews: [GitHubPullReviewDTO] = []
         var page = 1
         while true {
             try Task.checkCancellation()
+            try checkGeneration(expected)
             let rows = try await get(page == 1 ? base + "?per_page=100"
                                               : base + "?per_page=100&page=\(page)",
                                      as: [GitHubPullReviewDTO].self)
@@ -41,9 +43,21 @@ extension GitHubHTTPTransport {
     /// Check runs for one commit. A token without Checks access is refused
     /// here rather than anywhere else, so callers may treat failure as "none".
     public func checkRuns(owner: String, repo: String, sha: String) async throws -> [GitHubCheckRunDTO] {
+        let expected = generation
         let path = try Self.repoPath(owner: owner, repo: repo)
             + "/commits/" + Self.encodePath(sha) + "/check-runs?per_page=100"
-        return try await get(path, as: GitHubCheckRunsPage.self).checkRuns
+        var checks: [GitHubCheckRunDTO] = []
+        var page = 1
+        repeat {
+            try Task.checkCancellation()
+            try checkGeneration(expected)
+            let result = try await get(page == 1 ? path : path + "&page=\(page)", as: GitHubCheckRunsPage.self)
+            checks += result.checkRuns
+            if result.checkRuns.count < 100 { break }
+            if let total = result.totalCount, checks.count >= total { break }
+            page += 1
+        } while true
+        return checks
     }
 
     /// Returns the raw answer: 409 means the head moved and 405 means a

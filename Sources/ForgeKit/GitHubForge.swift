@@ -49,21 +49,27 @@ public struct GitHubForge: Forge {
         finished: @escaping @Sendable (State) -> Bool,
         read: @escaping @Sendable () async throws -> State
     ) -> AsyncThrowingStream<State, Error> {
-        ForgeWatchers.stream { continuation in
-            if let transport = base as? GitHubHTTPTransport {
-                try await transport.withWatch(continuation) {
-                    try await poller.poll(into: continuation, finished: finished, read: read)
-                }
-            } else {
-                try await poller.poll(into: continuation, finished: finished, read: read)
-            }
+        watchStream { continuation in
+            try await poller.poll(into: continuation, finished: finished, read: read)
+        }
+    }
+
+    func watchStream<State: Sendable>(
+        _ work: @escaping @Sendable (AsyncThrowingStream<State, Error>.Continuation) async throws -> Void
+    ) -> AsyncThrowingStream<State, Error> {
+        let watchers = (base as? GitHubHTTPTransport)?.watchers ?? ForgeWatchers()
+        return watchers.stream { continuation in
+            try await github { try await work(continuation) }
         }
     }
 
     /// Runs requests made on `base` directly and rethrows what they fail with
     /// as `ForgeError`, as `client` does for the rest.
-    func github<T>(_ work: () async throws -> T) async throws -> T {
+    func github<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
         do {
+            if let transport = base as? GitHubHTTPTransport {
+                return try await transport.withCredential(work)
+            }
             return try await work()
         } catch {
             throw GitHubMappedTransport.forgeError(error)
@@ -80,6 +86,10 @@ public struct GitHubForge: Forge {
     /// for both hosts. GitHub's link headers are not used: a full page of
     /// `perPage` items means there may be another, a short page is the end.
     public func repos(cursor: String?, query: String?) async throws -> ForgePage<ForgeRepo> {
+        try await github { try await loadRepos(cursor: cursor, query: query) }
+    }
+
+    private func loadRepos(cursor: String?, query: String?) async throws -> ForgePage<ForgeRepo> {
         var page = max(1, Int(cursor ?? "") ?? 1)
         let needle = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var read = 0
@@ -93,7 +103,7 @@ public struct GitHubForge: Forge {
                           description: nil,
                           isPrivate: repo.isPrivate,
                           defaultBranch: repo.defaultBranch,
-                          isArchived: false,
+                          isArchived: repo.isArchived ?? false,
                           updatedAt: ISO8601Dates.parse(repo.pushedAt),
                           webURL: URL(string: "https://github.com/\(repo.fullName)") ?? host.webBase)
             }

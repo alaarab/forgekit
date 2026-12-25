@@ -13,12 +13,14 @@ extension GitHubHTTPTransport {
     static let runnersAdminMessage = "You need admin access to see this repository's runners."
 
     public func runners(scope: ForgeRunnerScope) async throws -> [GitHubRunnerDTO] {
+        let expected = generation
         let base = try Self.runnersBase(scope)
         var runners: [GitHubRunnerDTO] = []
         var total = Int.max
         var page = 1
         while true {
             try Task.checkCancellation()
+            try checkGeneration(expected)
             let path = page == 1 ? base + "?per_page=100" : base + "?per_page=100&page=\(page)"
             let (data, http) = try await request(path)
             if http.statusCode == 403 || http.statusCode == 404 {

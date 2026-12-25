@@ -154,6 +154,31 @@ final class ForgeMultiAccountCredentialTests: XCTestCase {
         XCTAssertEqual(store.credential(for: host), .missing)
     }
 
+    func testExplicitSignOutCanClearDamagedLegacyDataButPreservesUnavailableItems() throws {
+        let host = ForgeHost.testGitboy
+        let saved = credential(host: host, login: "Alice", token: "current")
+        let account = ForgeAccountID(saved)
+        for byHost in [false, true] {
+            let keychain = TestCredentialKeychain()
+            let store = keychain.store()
+            keychain.seedDamagedLegacy(host)
+            try store.save(saved, for: account)
+            XCTAssertTrue(keychain.containsLegacy(host))
+            for status in [errSecInteractionNotAllowed, errSecNotAvailable] {
+                keychain.legacyReadStatus = status
+                XCTAssertThrowsError(try store.remove(account))
+                XCTAssertThrowsError(try store.accountStore.removeDefault(host))
+                XCTAssertTrue(keychain.containsLegacy(host))
+                XCTAssertEqual(store.credential(for: account), .found(saved))
+            }
+            keychain.legacyReadStatus = errSecSuccess
+            if byHost { try store.accountStore.removeDefault(host) }
+            else { try store.remove(account) }
+            XCTAssertEqual(store.credential(for: host), .missing)
+            XCTAssertFalse(keychain.containsLegacy(host))
+        }
+    }
+
     func testKeychainRekeysAnAnonymousLegacyCredentialAfterANamedSave() throws {
         let keychain = TestCredentialKeychain()
         let store = keychain.store()
@@ -224,6 +249,127 @@ final class ForgeMultiAccountCredentialTests: XCTestCase {
         XCTAssertEqual(otherApp.credential(for: host), .missing)
     }
 
+    func testSharedSignOutDoesNotReimportPrivateCopyEvenIfCleanupFailed() throws {
+        for deletionStatus in [errSecSuccess, errSecNotAvailable] {
+            let keychain = TestCredentialKeychain()
+            let old = credential(host: .testGitboy, login: "Alice", token: "old")
+            let current = credential(host: old.host, login: "Alice", token: "current")
+            let account = ForgeAccountID(old)
+            let source = keychain.store(accessGroup: "team.private")
+            let shared = keychain.store(accessGroup: "team.shared")
+            try source.save(old, for: account)
+            try shared.save(current, for: account)
+            keychain.privateDeleteStatus = deletionStatus
+
+            let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+            XCTAssertEqual(upgraded.credential(for: account), .found(current))
+            try shared.remove(account)
+
+            let reopened = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+            XCTAssertEqual(reopened.credential(for: account), .missing)
+            XCTAssertTrue(reopened.allAccounts().isEmpty)
+            XCTAssertEqual(source.credential(for: account), .missing)
+        }
+    }
+
+    func testSharedUpgradePrefersCommittedPrivateAccountOverItsLegacyCopy() throws {
+        let keychain = TestCredentialKeychain()
+        let host = ForgeHost.testGitboy
+        let current = credential(host: host, login: "Alice", token: "current")
+        let account = ForgeAccountID(current)
+        let source = keychain.store(accessGroup: "team.private")
+        try keychain.seedLegacy(credential(host: host, login: "Alice", token: "old"), accessGroup: "team.private")
+        keychain.privateDeleteStatus = errSecNotAvailable
+        XCTAssertThrowsError(try source.save(current, for: account))
+        XCTAssertTrue(keychain.containsLegacy(host, accessGroup: "team.private"))
+
+        keychain.privateDeleteStatus = errSecSuccess
+        let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+        XCTAssertEqual(upgraded.credential(for: host), .found(current))
+        XCTAssertEqual(keychain.store(accessGroup: "team.shared").credential(for: account), .found(current))
+        XCTAssertFalse(keychain.containsLegacy(host, accessGroup: "team.private"))
+    }
+
+    func testDefaultDeletionRequiresBothKeychainListings() throws {
+        let keychain = TestCredentialKeychain()
+        let host = ForgeHost.testGitboy
+        let source = keychain.store(accessGroup: "team.private")
+        let shared = keychain.store(accessGroup: "team.shared")
+        let alice = credential(host: host, login: "Alice", token: "one")
+        let bob = credential(host: host, login: "Bob", token: "two")
+        try source.save(alice, for: ForgeAccountID(alice))
+        try shared.save(bob, for: ForgeAccountID(bob))
+        try shared.setDefault(ForgeAccountID(bob))
+        let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+        for group in ["team.shared", "team.private"] {
+            keychain.failNextListing = group
+            XCTAssertThrowsError(try upgraded.accountStore.removeDefault(host))
+            XCTAssertEqual(source.credential(for: host), .found(alice))
+            XCTAssertEqual(shared.credential(for: host), .found(bob))
+        }
+    }
+
+    func testSharedMigrationResumesAfterVerificationOrLegacyCleanupFailure() throws {
+        for failVerification in [false, true] {
+            let keychain = TestCredentialKeychain()
+            let host = ForgeHost.testGitboy
+            let saved = credential(host: host, login: "Alice", token: "legacy")
+            let account = ForgeAccountID(saved)
+            try keychain.seedLegacy(saved, accessGroup: "team.private")
+            let otherApp = keychain.store(accessGroup: "team.shared")
+            func reopen() -> ForgeKeychainCredentialStore {
+                keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+            }
+
+            keychain.failSharedVerification = failVerification
+            keychain.privateDeleteStatus = errSecNotAvailable
+            let firstRead = reopen().credential(for: host)
+            if failVerification {
+                XCTAssertEqual(firstRead, .unavailable(errSecNotAvailable))
+                XCTAssertEqual(keychain.legacyCredential(host, accessGroup: "team.private"), saved)
+            } else {
+                XCTAssertEqual(firstRead, .found(saved))
+            }
+            keychain.failSharedVerification = false
+            XCTAssertEqual(otherApp.credential(for: account), .found(saved))
+            if failVerification {
+                XCTAssertEqual(reopen().credential(for: account), .found(saved))
+            }
+            XCTAssertNil(keychain.legacyCredential(host, accessGroup: "team.private"))
+            try otherApp.remove(account)
+            keychain.privateDeleteStatus = errSecSuccess
+            XCTAssertEqual(reopen().credential(for: account), .missing)
+            XCTAssertTrue(reopen().allAccounts().isEmpty)
+        }
+    }
+
+    func testSharedSignOutPreservesAnotherAccountsPrivateLegacyItem() throws {
+        let keychain = TestCredentialKeychain()
+        let host = ForgeHost.testGitboy
+        let alice = credential(host: host, login: "Alice", token: "one")
+        let bob = credential(host: host, login: "Bob", token: "two")
+        try keychain.seedLegacy(alice, accessGroup: "team.shared")
+        try keychain.seedLegacy(bob, accessGroup: "team.private")
+        let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+        try upgraded.remove(ForgeAccountID(alice))
+        XCTAssertFalse(keychain.containsLegacy(host, accessGroup: "team.shared"))
+        XCTAssertEqual(keychain.legacyCredential(host, accessGroup: "team.private"), bob)
+        XCTAssertEqual(upgraded.credential(for: host), .found(bob))
+    }
+
+    func testSharedMigrationKeepsAnotherAccountsPrivateHostItem() throws {
+        let keychain = TestCredentialKeychain()
+        let host = ForgeHost.testGitboy
+        let alice = credential(host: host, login: "Alice", token: "one")
+        let bob = credential(host: host, login: "Bob", token: "two")
+        try keychain.seedLegacy(alice, accessGroup: "team.shared")
+        try keychain.seedLegacy(bob, accessGroup: "team.private")
+        let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
+        XCTAssertEqual(upgraded.credential(for: ForgeAccountID(alice)), .found(alice))
+        XCTAssertEqual(upgraded.credential(for: ForgeAccountID(bob)), .found(bob))
+        XCTAssertEqual(upgraded.accounts(on: host), [ForgeAccountID(alice), ForgeAccountID(bob)])
+    }
+
     func testSharedKeychainMigratesAHostOnlyPrivateCredential() throws {
         let keychain = TestCredentialKeychain()
         let upgraded = keychain.store(accessGroup: "team.shared", legacyAccessGroup: "team.private")
@@ -255,7 +401,11 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
 
     private static let service = "com.example.forgekit.tests.accounts"
     private var items: [Key: [String: Any]] = [:]
+    var failSharedVerification = false
+    var failNextListing: String?
     var addStatus = errSecSuccess
+    var privateDeleteStatus = errSecSuccess
+    var legacyReadStatus = errSecSuccess
     var legacyDeleteStatus = errSecSuccess
 
     func store(accessibility: ForgeKeychainAccessibility = .afterFirstUnlockThisDeviceOnly,
@@ -274,6 +424,17 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
         ]
     }
 
+    func seedDamagedLegacy(_ host: ForgeHost) {
+        let key = Key(service: Self.service, account: host.id, protected: false, accessGroup: nil)
+        items[key] = [kSecAttrAccount as String: key.account, kSecValueData as String: Data("broken".utf8)]
+    }
+
+    func legacyCredential(_ host: ForgeHost, accessGroup: String) -> ForgeCredential? {
+        let key = Key(service: Self.service, account: host.id, protected: true, accessGroup: accessGroup)
+        guard let data = items[key]?[kSecValueData as String] as? Data else { return nil }
+        return try? JSONDecoder().decode(ForgeCredential.self, from: data)
+    }
+
     func containsLegacy(_ host: ForgeHost, accessGroup: String? = nil) -> Bool {
         items[Key(service: Self.service, account: host.id, protected: accessGroup != nil,
                   accessGroup: accessGroup)] != nil
@@ -286,8 +447,16 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
 
     func copyMatching(_ query: [String: Any]) -> (OSStatus, Any?) {
         if let key = key(in: query) {
+            if !key.protected, legacyReadStatus != errSecSuccess { return (legacyReadStatus, nil) }
             guard let item = items[key] else { return (errSecItemNotFound, nil) }
+            if failSharedVerification, key.accessGroup == "team.shared", key.account.contains("|") {
+                return (errSecNotAvailable, nil)
+            }
             return (errSecSuccess, item[kSecValueData as String])
+        }
+        if let group = failNextListing, query[kSecAttrAccessGroup as String] as? String == group {
+            failNextListing = nil
+            return (errSecNotAvailable, nil)
         }
         let rows = items.filter { key, _ in
             key.service == query[kSecAttrService as String] as? String
@@ -313,6 +482,7 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
 
     func delete(_ query: [String: Any]) -> OSStatus {
         guard let key = key(in: query) else { return errSecParam }
+        if key.accessGroup == "team.private", privateDeleteStatus != errSecSuccess { return privateDeleteStatus }
         if !key.protected, legacyDeleteStatus != errSecSuccess { return legacyDeleteStatus }
         return items.removeValue(forKey: key) == nil ? errSecItemNotFound : errSecSuccess
     }

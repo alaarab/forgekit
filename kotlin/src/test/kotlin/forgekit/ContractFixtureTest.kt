@@ -87,11 +87,15 @@ class ContractFixtureTest {
         val pulls = fixture("gitboy/pull")
         val checks = fixture("gitboy/pull-pipelines")
         val diff = fixture("gitboy/pull-diff")
-        val forge = client(gitboy, run, issue, comments, pulls, checks, diff)
+        val pullPipeline = fixture("gitboy/pull-pipeline")
+        val forge = client(gitboy, run, issue, comments, pulls, checks, diff, pullPipeline)
+        pullPipeline.assertModel(forgeJson.encodeToJsonElement(forge.run(repo, "17")))
         run.assertModel(forgeJson.encodeToJsonElement(forge.run(repo, "7")))
         issue.assertModel(forgeJson.encodeToJsonElement(forge.issue(repo, 12)))
         comments.assertModel(forgeJson.encodeToJsonElement(forge.comments(repo, 12)))
-        pulls.assertModel(forgeJson.encodeToJsonElement(forge.pullRequest(repo, 7)))
+        val detail = forge.pullRequest(repo, 7)
+        pulls.assertModel(forgeJson.encodeToJsonElement(detail))
+        checks.assertModel(forgeJson.encodeToJsonElement(detail.checks))
         checks.assertModel(forgeJson.encodeToJsonElement(forge.pullChecks(repo, "head-sha")))
         diff.assertModel(forgeJson.encodeToJsonElement(forge.pullDiff(repo, 7)))
 
@@ -130,6 +134,33 @@ class ContractFixtureTest {
             }
         })
         assertEquals("build failed", logClient.log(runDetail.jobs.first()))
+    }
+
+    @Test
+    fun pullChecksFilterAndVerifyTheNewestPipelineOnThePullBranch() = runBlocking {
+        val repo = ForgeRepo(gitboy, "octo", "app")
+        for ((iid, sha, branch) in listOf(Triple(17, "head-sha", "pulls"), Triple(17, "wrong", "pulls"),
+            Triple(17, "head-sha", "main"), Triple(18, "head-sha", "pulls"))) {
+            val forge = ForgeClient(ForgeCredential(gitboy, fakeToken), http(gitboy) { request, response ->
+                val body = when (request.url.pathSegments.last()) {
+                    "7" -> fixture("gitboy/pull").response.body.toString()
+                    "pipelines" -> {
+                        assertEquals("head-sha", request.url.queryParameter("sha"))
+                        assertEquals("pulls", request.url.queryParameter("branch"))
+                        """[{"iid":21,"ref":"refs/heads/main","sha":"head-sha"},
+                            {"iid":3,"ref":"refs/heads/pulls","sha":"head-sha"},
+                            {"iid":17,"ref":"refs/heads/pulls","sha":"head-sha"},
+                            {"iid":22,"ref":"refs/heads/pulls","sha":"old"}]"""
+                    }
+                    "17" -> """{"iid":$iid,"sha":"$sha","ref":"refs/heads/$branch",
+                        "jobs":[{"id":"test","name":"test","status":"failed"}]}"""
+                    else -> error("Unexpected pipeline")
+                }
+                response.code(200).body(body.toResponseBody(jsonMediaType)).build()
+            })
+            val expected = if (iid == 17 && sha == "head-sha" && branch == "pulls") listOf("test") else emptyList()
+            assertEquals(expected, forge.pullRequest(repo, 7).checks.map { it.name })
+        }
     }
 
     @Test

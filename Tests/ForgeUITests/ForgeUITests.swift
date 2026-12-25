@@ -1,7 +1,43 @@
-import ForgeUI
+@testable import ForgeUI
 import XCTest
+#if canImport(SwiftUI) && os(iOS)
+import SwiftUI
+
+extension ForgeUITests {
+    @MainActor
+    func testCodeLineFollowsPreferredTextSize() async throws {
+        func size(_ category: DynamicTypeSize) throws -> CGSize {
+            let line = ForgeCodeLine(text: "let value = 42", language: .swift)
+                .fixedSize()
+                .environment(\.dynamicTypeSize, category)
+            return try XCTUnwrap(ImageRenderer(content: line).uiImage).size
+        }
+        let normal = try size(.large)
+        let larger = try size(.xLarge)
+        XCTAssertGreaterThan(larger.width, normal.width)
+        XCTAssertGreaterThan(larger.height, normal.height)
+    }
+}
+#endif
 
 final class ForgeUITests: XCTestCase {
+    func testCombiningScalarsAfterDiffMarkersStayInTheHunk() throws {
+        let accent = "\u{301}"
+        let files = ForgeDiffParser.parse("""
+        @@ -0,0 +1,2 @@
+        +\(accent)first
+        +second
+        @@ -1,2 +1,1 @@
+        -\(accent)deleted
+         \(accent)context
+        """)
+        let hunks = try XCTUnwrap(files.first).hunks
+        XCTAssertEqual(hunks.first?.lines.map(\.text), [accent + "first", "second"])
+        XCTAssertEqual(hunks.first?.lines.map(\.newNumber), [1, 2])
+        XCTAssertEqual(hunks.last?.lines.map(\.text), [accent + "deleted", accent + "context"])
+        XCTAssertEqual(hunks.last?.lines.map(\.kind), [.delete, .context])
+    }
+
     func testUnifiedDiffTracksPathsAndBothLineNumbers() throws {
         let files = ForgeDiffParser.parse(#"""
         diff --git "a/old \303\251.swift" "b/new \303\251.swift"
@@ -80,6 +116,31 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(files[3].metadata, ["old mode 100644", "new mode 100755"])
     }
 
+    func testFileHeadersKeepModeChangesWithEditsAndDescribeBinaryChanges() {
+        let files = ForgeDiffParser.parse("""
+        diff --git a/run b/run
+        old mode 100644
+        new mode 100755
+        index 111..222
+        --- a/run
+        +++ b/run
+        @@ -1 +1 @@
+        -old
+        +new
+        diff --git a/icon b/icon
+        new file mode 100644
+        Binary files /dev/null and b/icon differ
+        diff --git a/logo b/logo
+        deleted file mode 100644
+        Binary files a/logo and /dev/null differ
+        """)
+        XCTAssertEqual(files.map(\.headerDetails), [
+            ["old mode 100644", "new mode 100755"],
+            ["Binary file added", "new file mode 100644"],
+            ["Binary file deleted", "deleted file mode 100644"],
+        ])
+    }
+
     func testANSIStylesAndTerminalControls() throws {
         let esc = "\u{1b}"
         let runs = ForgeANSIParser.parse(
@@ -130,6 +191,22 @@ final class ForgeUITests: XCTestCase {
         let fallback = ForgeSyntaxHighlighter.highlight(long, language: .swift)
         XCTAssertEqual(fallback.map(\.text), [long])
         XCTAssertEqual(fallback.map(\.kind), [.plain])
+    }
+
+    func testLiveLogEvictionRebuildsLineAndGroupIndexesWithinTheByteLimit() {
+        var lines = ForgeLogLines("::group::Old\nstale\n")
+        XCTAssertTrue(lines.append("éééé\nok\n", retainingLastBytes: 7))
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[0], "é")
+        XCTAssertEqual(lines[1], "ok")
+        XCTAssertTrue(lines.groups.isEmpty)
+        for _ in 0..<1_000 {
+            lines.append("aa\n", retainingLastBytes: 12)
+            XCTAssertLessThanOrEqual(lines.count, 5)
+        }
+        XCTAssertEqual(lines[lines.count - 1], "aa")
+        XCTAssertTrue(lines.append("discard", retainingLastBytes: 0))
+        XCTAssertEqual(lines.count, 0)
     }
 
     func testLargeLogSupportsRandomAccessAndIncrementalChunks() {

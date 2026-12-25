@@ -219,6 +219,7 @@ extension GitboyClient {
 
     public func setPaused(_ paused: Bool,
                           runner: ForgeRunner) async throws -> ForgeRunner {
+        guard runner.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let payload = try JSONSerialization.data(withJSONObject: ["status": paused ? "paused" : "online"])
         let path = Self.runnersPath(runner.scope) + "/" + Self.segment(runner.runnerID)
@@ -233,6 +234,7 @@ extension GitboyClient {
     }
 
     public func remove(_ runner: ForgeRunner) async throws {
+        guard runner.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let path = Self.runnersPath(runner.scope) + "/" + Self.segment(runner.runnerID)
         _ = try await transport.send(path, method: "DELETE", bearer: bearer)

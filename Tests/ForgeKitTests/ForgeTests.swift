@@ -349,6 +349,26 @@ final class GitboyClientTests: XCTestCase {
         }
     }
 
+    func testUnrepresentableRateLimitDelaysAreIgnoredAndSafeToDisplay() throws {
+        for raw in ["1e30", "inf", "nan", "-1", "9223372036854775808"] {
+            let http = try XCTUnwrap(HTTPURLResponse(url: ForgeHost.github.apiBase, statusCode: 429,
+                                                    httpVersion: nil, headerFields: ["Retry-After": raw,
+                                                                                   "X-RateLimit-Reset": raw]))
+            let gitboy = GitboyTransport.error(status: 429, headers: http, data: Data())
+            XCTAssertEqual(gitboy, .rateLimited(until: nil))
+            guard case .rateLimited(nil, nil)? = GitHubHTTPTransport.rateLimitError(http, data: Data()) else {
+                return XCTFail("Accepted an invalid rate limit")
+            }
+        }
+        for delay in [1e30, Double.infinity, Double.nan] {
+            let date = Date(timeIntervalSince1970: delay)
+            XCTAssertEqual(ForgeError.rateLimited(until: date).errorDescription,
+                           ForgeError.rateLimited(until: nil).errorDescription)
+            XCTAssertEqual(GitHubError.rateLimited(resetAt: date, retryAfter: delay).errorDescription,
+                           GitHubError.rateLimited(resetAt: nil, retryAfter: nil).errorDescription)
+        }
+    }
+
     func testMissingScopeErrorSaysWhatToFix() {
         XCTAssertEqual(ForgeError.missingScope("read:issue").errorDescription,
                        "Your token needs the read:issue scope.")
@@ -519,6 +539,29 @@ final class GitboyDeviceFlowTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? GitboySignInError, .responseTooLarge)
         }
+    }
+
+    func testDeviceWaitStopsAtExpiryWithoutPollingEvenWithAnOversizedInterval() async throws {
+        for interval in [60, 20_000_000_000] {
+            let code = GitboyDeviceCode(deviceCode: "d", userCode: "U", verificationURI: ForgeHost.testGitboy.webBase,
+                                        verificationURIComplete: nil, expiresIn: 5, interval: interval)
+            let start = ContinuousClock().now
+            var time = start
+            let result = try await makeFlow().waitForAuthorization(code, now: { time }) { wake in
+                XCTAssertEqual(wake, start.advanced(by: .seconds(5)))
+                time = wake
+            }
+            XCTAssertEqual(result, .expired)
+        }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testSlowDownCannotOverflow() async throws {
+        StubURLProtocol.stub("auth/device/token", status: 400, body: #"{"error":"slow_down"}"#)
+        do {
+            _ = try await makeFlow().poll(deviceCode: "d", currentInterval: .max)
+            XCTFail("Expected an unrepresentable interval to be refused")
+        } catch ForgeError.invalidResponse {}
     }
 
     /// RFC 8628: the interval may be left out (5 seconds), and `slow_down`

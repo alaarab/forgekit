@@ -85,23 +85,23 @@ public enum ForgeDiffParser {
                 continue
             }
 
-            if let header = hunk, let prefix = raw.first {
+            if let header = hunk, let prefix = raw.unicodeScalars.first {
                 let old = header.oldStart + (header.oldCount - oldRemaining)
                 let new = header.newStart + (header.newCount - newRemaining)
                 switch prefix {
                 case " " where oldRemaining > 0 && newRemaining > 0:
-                    hunk?.lines.append(Line(kind: .context, text: String(raw.dropFirst()),
+                    hunk?.lines.append(Line(kind: .context, text: String(raw.unicodeScalars.dropFirst()),
                                             oldNumber: old, newNumber: new))
                     oldRemaining -= 1
                     newRemaining -= 1
                     continue
                 case "-" where oldRemaining > 0:
-                    hunk?.lines.append(Line(kind: .delete, text: String(raw.dropFirst()),
+                    hunk?.lines.append(Line(kind: .delete, text: String(raw.unicodeScalars.dropFirst()),
                                             oldNumber: old, newNumber: nil))
                     oldRemaining -= 1
                     continue
                 case "+" where newRemaining > 0:
-                    hunk?.lines.append(Line(kind: .add, text: String(raw.dropFirst()),
+                    hunk?.lines.append(Line(kind: .add, text: String(raw.unicodeScalars.dropFirst()),
                                             oldNumber: nil, newNumber: new))
                     newRemaining -= 1
                     continue

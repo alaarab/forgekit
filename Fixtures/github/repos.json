@@ -14,6 +14,7 @@
           "login": "octo"
         },
         "private": false,
+        "archived": false,
         "default_branch": "main",
         "pushed_at": "2026-11-03T10:00:00Z"
       },
@@ -25,6 +26,7 @@
           "login": "octo"
         },
         "private": true,
+        "archived": true,
         "default_branch": "main",
         "pushed_at": "2026-11-03T10:00:00Z"
       }
@@ -39,7 +41,8 @@
       },
       {
         "name": "hidden-store",
-        "isPrivate": true
+        "isPrivate": true,
+        "isArchived": true
       }
     ]
   },
@@ -47,6 +50,7 @@
     "$[*].name",
     "$[*].owner.login",
     "$[*].private",
+    "$[*].archived",
     "$[*].default_branch",
     "$[*].pushed_at"
   ]

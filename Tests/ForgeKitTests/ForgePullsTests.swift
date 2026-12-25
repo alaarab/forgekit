@@ -271,6 +271,26 @@ extension ForgePullsTests {
 // MARK: - gitboy merge and review
 
 extension ForgePullsTests {
+    func testMergeNeedsConfirmationEvenOnHTTP200() async throws {
+        let cases: [(any Forge, ForgePullRequest)] = [(makeGitboy(), gitboyPull(number: 7)),
+                                                      (makeGitHub(), githubPull(number: 7))]
+        for (forge, pull) in cases {
+            for body in ["not json", "{}", #"{"merged":"yes"}"#] {
+                StubURLProtocol.reset()
+                StubURLProtocol.stub("pulls/7/merge", status: 200, body: body)
+                do {
+                    _ = try await forge.merge(pull, method: .merge, expectedHeadSHA: "head")
+                    XCTFail("Expected an invalid merge result")
+                } catch ForgeError.invalidResponse {}
+            }
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("pulls/7/merge", status: 200,
+                                 body: #"{"merged":false,"message":"Blocked","sha":"old","merge_commit_sha":"old"}"#)
+            let outcome = try await forge.merge(pull, method: .merge, expectedHeadSHA: "head")
+            XCTAssertEqual(outcome, .refused(["Blocked"]))
+        }
+    }
+
     func testGitboyMergeReturnsTheMergeCommit() async throws {
         try Fixture.stub("gitboy/pull-merge")
 
@@ -293,6 +313,7 @@ extension ForgePullsTests {
     }
 
     func testGitboyMergeReportsAHeadThatMoved() async throws {
+        try Fixture.stub("gitboy/pull")
         try Fixture.stub("gitboy/error-merge-head")
 
         let outcome = try await makeGitboy().merge(gitboyPull(number: 7), method: .rebase,
@@ -319,6 +340,25 @@ extension ForgePullsTests {
                                                    expectedHeadSHA: "head-sha")
         XCTAssertEqual(outcome, .refused(["The head branch is behind main",
                                           "A successful pipeline is required"]))
+    }
+
+    func testRebaseStopsWhenTheTargetLookupFailsOrLacksASha() async throws {
+        for (status, body) in [(429, "{}"), (403, "{}"), (200, "{}"), (200, #"{"base_sha":" "}"#)] {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("pulls/7", status: status, body: body)
+            do {
+                _ = try await makeGitboy().merge(gitboyPull(number: 7), method: .rebase, expectedHeadSHA: "head")
+                XCTFail("Merged without a target")
+            } catch let error as ForgeError {
+                switch status {
+                case 429: XCTAssertEqual(error, .rateLimited(until: nil))
+                case 403:
+                    guard case .unauthorized = error else { return XCTFail("Lost the lookup refusal") }
+                default: XCTAssertEqual(error, .invalidResponse)
+                }
+            }
+            XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
+        }
     }
 
     func testGitboyRebaseMergePinsTheTargetCommit() async throws {
@@ -434,6 +474,22 @@ extension ForgePullsTests {
          "merged_at":null,"mergeable":false,\(state)"commits":3,"additions":10,"deletions":2,
          "changed_files":4,"comments":3,"review_comments":2}
         """
+    }
+
+    func testGitHubShowsFailureBeyondFirstHundredChecks() async throws {
+        StubURLProtocol.stub("pulls/12", status: 200, body: githubDetailJSON(mergeableState: "clean"))
+        StubURLProtocol.stub("pulls/12/reviews", status: 200, body: "[]")
+        let passing = #"{"name":"test","status":"completed","conclusion":"success"}"#
+        let rows = Array(repeating: passing, count: 100).joined(separator: ",")
+        StubURLProtocol.stub("check-runs?per_page=100", status: 200,
+                             body: #"{"total_count":101,"check_runs":[\#(rows)]}"#)
+        StubURLProtocol.stub("check-runs?per_page=100&page=2", status: 200, body: """
+        {"total_count":101,"check_runs":[{"name":"lint","status":"completed","conclusion":"failure"}]}
+        """)
+        let detail = try await makeGitHub().pullRequest(in: githubRepo(), number: 12)
+        XCTAssertEqual(detail.checks.count, 100)
+        XCTAssertEqual(detail.checks.first?.name, "lint")
+        XCTAssertEqual(detail.checks.first?.state, .failing)
     }
 
     func testGitHubDetailMapsMergeabilityAndEveryCheckConclusion() async throws {

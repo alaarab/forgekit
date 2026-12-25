@@ -79,9 +79,10 @@ final class ForgeContractTests: XCTestCase {
             },
             "pipelines": { try await Page(client.runs(in: repo, branch: nil, cursor: nil)) },
             "pipeline": { try await client.run(in: repo, id: "7") },
+            "pull-pipeline": { try await client.run(in: repo, id: "17") },
             "pull-pipelines": {
                 try Fixture.stub("gitboy/pull")
-                try Fixture.stub("gitboy/pipeline")
+                try Fixture.stub("gitboy/pull-pipeline")
                 return try await client.pullRequest(in: repo, number: 7).checks
             },
             "pipeline-start": { try await client.start(Self.workflow(repo), ref: "main", inputs: ["version": "1.2.0"]) },

@@ -52,6 +52,24 @@ final class ForgeIssuesTests: XCTestCase {
                    webURL: URL(string: "https://github.com/octo/app/issues/\(number)")!)
     }
 
+    func testOtherHostCannotReadOrCloseRetainedIssue() async throws {
+        let other = GitboyClient(host: try .gitboy(domain: "other.example.com"),
+                                 token: "other", session: StubURLProtocol.session())
+        let clients: [any Forge] = [other, makeGitHub()]
+        let issue = gitboyIssue(number: 12)
+        for client in clients {
+            do {
+                _ = try await client.setState(of: issue, to: .closed)
+                XCTFail("Closed an issue on a different host")
+            } catch ForgeError.invalidHost {}
+            do {
+                _ = try await client.issue(in: issue.repo, number: issue.number)
+                XCTFail("Read an issue on a different host")
+            } catch ForgeError.invalidHost {}
+        }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
     private func queryItems(in url: String) throws -> [URLQueryItem] {
         try XCTUnwrap(URLComponents(string: url)).queryItems ?? []
     }

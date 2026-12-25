@@ -273,8 +273,10 @@ public enum ForgeError: Error, Equatable, Sendable, LocalizedError {
         case .notFound:
             return "That item wasn't found. It may have been deleted, or your token can't see it."
         case .rateLimited(let until):
-            guard let until else { return "The forge is limiting requests. Try again in a moment." }
-            let seconds = max(1, Int(until.timeIntervalSinceNow.rounded(.up)))
+            guard let until, let delay = Int(exactly: until.timeIntervalSinceNow.rounded(.up)) else {
+                return "The forge is limiting requests. Try again in a moment."
+            }
+            let seconds = max(1, delay)
             if seconds >= 120 { return "The forge is limiting requests. Try again in \(seconds / 60) minutes." }
             return "The forge is limiting requests. Try again in \(seconds) seconds."
         case .conflict(let message):
@@ -609,4 +611,11 @@ extension Forge {
     public func setWatching(_ watching: Bool, repo: ForgeRepo) async throws {
         let _: Void = try refuse("watch repositories")
     }
+}
+
+/// Both providers send seconds. Reject values that can't be shown as a wait.
+func forgeRateLimitSeconds(_ raw: String) -> TimeInterval? {
+    guard let delay = TimeInterval(raw), delay >= 0,
+          Int(exactly: delay.rounded(.up)) != nil else { return nil }
+    return delay
 }

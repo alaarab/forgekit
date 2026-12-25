@@ -321,6 +321,43 @@ extension ForgeAutomationTests {
         """)
     }
 
+    func testAccountChangeDuringNodeLookupPreventsMutationEvenAfterSwitchingBack() async {
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "first")
+        let github = GitHubForge(client: transport)
+        StubURLProtocol.stub("pulls/7", status: 200, body: #"{"number":7,"title":"Test","node_id":"PR_test"}"#) {
+            let switched = DispatchSemaphore(value: 0)
+            Task {
+                await transport.setToken("second")
+                await transport.setToken("first")
+                switched.signal()
+            }
+            XCTAssertEqual(switched.wait(timeout: .now() + 3), .success)
+        }
+        let error = await forgeError {
+            try await github.enableAutoMerge(self.pull(.github), method: .merge, expectedHeadSHA: self.headSHA)
+        }
+        XCTAssertEqual(error, .notSignedIn)
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
+    }
+
+    func testAutoMergeNeedsAHeadBeforeLookupOrMutation() async throws {
+        let clients: [any Forge] = [makeGitHub(), makeGitboy()]
+        for forge in clients {
+            let error = await forgeError {
+                try await forge.enableAutoMerge(self.pull(forge.host), method: .merge, expectedHeadSHA: "")
+            }
+            guard case .validation? = error else { return XCTFail("Expected an empty head to be refused") }
+        }
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "test")
+        for sha in [nil, "", "  "] as [String?] {
+            do {
+                try await transport.setPullAutoMerge(pullNodeID: "id", method: .merge, expectedHeadSHA: sha)
+                XCTFail("Expected a missing head to be refused")
+            } catch GitHubError.invalidResponse {}
+        }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
     func testGitHubQueuesAMergeThroughGraphQLWithThePullRequestsNodeID() async throws {
         stubGitHubPull()
         StubURLProtocol.stub("api.github.com/graphql", status: 200,
@@ -337,6 +374,20 @@ extension ForgeAutomationTests {
         XCTAssertTrue((body["query"] as? String ?? "").contains("enablePullRequestAutoMerge"))
         let variables = try XCTUnwrap(body["variables"] as? [String: String])
         XCTAssertEqual(variables, ["id": "PR_kwDOexample", "method": "SQUASH", "oid": headSHA])
+    }
+
+    func testMalformedGraphQLSuccessIsNotAQueuedMerge() async {
+        for body in ["not json", "{}", #"{"data":null}"#, #"{"data":{}}"#,
+                     #"{"data":{"enablePullRequestAutoMerge":null}}"#, #"{"data":{"other":{}}}"#] {
+            StubURLProtocol.reset()
+            stubGitHubPull()
+            StubURLProtocol.stub("api.github.com/graphql", status: 200, body: body)
+            let error = await forgeError {
+                try await self.makeGitHub().enableAutoMerge(self.pull(.github), method: .merge,
+                                                           expectedHeadSHA: self.headSHA)
+            }
+            XCTAssertEqual(error, .invalidResponse, body)
+        }
     }
 
     /// GitHub answers a refused mutation with 200 and an `errors` list.

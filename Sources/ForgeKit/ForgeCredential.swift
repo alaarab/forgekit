@@ -241,6 +241,13 @@ protocol CredentialItems: Sendable {
     func update(_ item: CredentialItem, credential: ForgeCredential?,
                 accessibility: ForgeKeychainAccessibility) throws -> Bool
     func delete(_ key: String) throws
+    func finishMigration(of account: ForgeAccountID) throws
+}
+
+extension CredentialItems {
+    func finishMigration(of account: ForgeAccountID) throws {
+        try delete(account.host.id)
+    }
 }
 
 struct AccountCredentialStore: Sendable {
@@ -335,8 +342,13 @@ struct AccountCredentialStore: Sendable {
             let legacy = migrate(host)
             if let account = try defaultItem(on: host)?.account {
                 try removeAccount(account)
-            } else if legacy != .missing {
-                try backend.delete(host.id)
+            } else {
+                switch legacy {
+                case .found, .invalidData: try backend.delete(host.id)
+                case .missing: break
+                case .locked, .unavailable:
+                    throw ForgeError.validation("The older credential could not be read.")
+                }
             }
         }
     }
@@ -356,8 +368,12 @@ struct AccountCredentialStore: Sendable {
         switch backend.read(account.host.id) {
         case .found(let legacy):
             if ForgeAccountID(legacy) == account { try backend.delete(account.host.id) }
+        case .invalidData:
+            // Only explicit sign-out may discard an undecodable host item.
+            try backend.delete(account.host.id)
         case .missing: break
-        default: throw ForgeError.validation("The older credential could not be read.")
+        case .locked, .unavailable:
+            throw ForgeError.validation("The older credential could not be read.")
         }
         try backend.delete(account.key)
     }
@@ -388,18 +404,26 @@ struct AccountCredentialStore: Sendable {
         guard case .found(let credential) = legacy else { return legacy }
         guard credential.host == host else { return .invalidData }
 
-        let key = ForgeAccountID(credential).key
-        do {
-            if try !backend.add(CredentialItem(key: key, priority: 0), credential: credential,
-                                accessibility: accessibility) {
-                // A previous migration or a new save may have won. Verify that
-                // its credential is readable before discarding the old one.
-                guard case .found(let saved) = backend.read(key), saved.host == host else { return legacy }
+        let account = ForgeAccountID(credential)
+        // Resolve account keys in both stores before filling an empty shared
+        // slot. A previous save may have committed before legacy cleanup.
+        var current = backend.read(account.key)
+        if current == .missing {
+            do {
+                _ = try backend.add(CredentialItem(key: account.key, priority: 0), credential: credential,
+                                    accessibility: accessibility)
+                current = backend.read(account.key)
+            } catch {
+                return legacy
             }
-            try backend.delete(host.id)
+        }
+        guard case .found(let saved) = current, saved.host == host,
+              saved.user == nil || ForgeAccountID(saved) == account else { return legacy }
+        do {
+            try backend.finishMigration(of: account)
             return .missing
         } catch {
-            return legacy
+            return current
         }
     }
 }

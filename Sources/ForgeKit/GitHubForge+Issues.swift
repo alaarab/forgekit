@@ -61,6 +61,7 @@ extension GitHubForge {
 
     public func issues(in repo: ForgeRepo, state: ForgeStateFilter,
                        query: String?, cursor: String?) async throws -> ForgePage<ForgeIssue> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let page = max(1, Int(cursor ?? "") ?? 1)
         let needle = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let rows: [GitHubIssueDTO]
@@ -82,6 +83,11 @@ extension GitHubForge {
     }
 
     public func issue(in repo: ForgeRepo, number: Int) async throws -> ForgeIssueDetail {
+        try await github { try await loadIssue(in: repo, number: number) }
+    }
+
+    private func loadIssue(in repo: ForgeRepo, number: Int) async throws -> ForgeIssueDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.issue(owner: repo.owner, repo: repo.name, number: number)
         let comments = try await client.issueComments(owner: repo.owner, repo: repo.name, number: number)
         return ForgeIssueDetail(issue: dto.forgeIssue(repo: repo),
@@ -91,12 +97,14 @@ extension GitHubForge {
 
     public func createIssue(in repo: ForgeRepo, title: String,
                             body: String) async throws -> ForgeIssue {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.createIssue(owner: repo.owner, repo: repo.name,
                                                title: title, body: body)
         return dto.forgeIssue(repo: repo)
     }
 
     public func comment(on issue: ForgeIssue, body: String) async throws -> ForgeComment {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.createIssueComment(owner: issue.repo.owner,
                                                       repo: issue.repo.name,
                                                       number: issue.number,
@@ -106,6 +114,7 @@ extension GitHubForge {
 
     public func setState(of issue: ForgeIssue,
                          to state: ForgeIssueState) async throws -> ForgeIssue {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.setIssueState(owner: issue.repo.owner,
                                                  repo: issue.repo.name,
                                                  number: issue.number,
@@ -116,6 +125,7 @@ extension GitHubForge {
 
 extension GitHubForge {
     public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let triage = try issueTriageTransport()
         guard title != nil || body != nil else { return issue }
         return try await github {
@@ -126,6 +136,7 @@ extension GitHubForge {
     }
 
     public func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel] {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let triage = try issueTriageTransport()
         return try await github {
             try await triage.setIssueLabels(owner: issue.repo.owner, repo: issue.repo.name,
@@ -134,6 +145,7 @@ extension GitHubForge {
     }
 
     public func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let triage = try issueTriageTransport()
         return try await github {
             let dto = try await triage.setIssueAssignees(owner: issue.repo.owner, repo: issue.repo.name,
@@ -143,6 +155,7 @@ extension GitHubForge {
     }
 
     public func labels(in repo: ForgeRepo) async throws -> [ForgeLabel] {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let triage = try issueTriageTransport()
         return try await github {
             try await triage.listLabels(owner: repo.owner, repo: repo.name)
@@ -150,6 +163,7 @@ extension GitHubForge {
     }
 
     public func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let triage = try issueTriageTransport()
         try await github {
             try await triage.addIssueReaction(owner: issue.repo.owner, repo: issue.repo.name,
@@ -158,6 +172,7 @@ extension GitHubForge {
     }
 
     public func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let triage = try issueTriageTransport()
         try await github {
             try await triage.removeIssueReaction(owner: issue.repo.owner, repo: issue.repo.name,

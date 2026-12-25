@@ -192,6 +192,7 @@ extension GitboyIssueDTO {
 extension GitboyClient {
     public func issues(in repo: ForgeRepo, state: ForgeStateFilter,
                        query: String?, cursor: String?) async throws -> ForgePage<ForgeIssue> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         var items = [
             // `paginated=true` asks for {items, next_cursor}; an older gitboy
             // ignores it and answers a bare array, which decodes the same.
@@ -217,6 +218,7 @@ extension GitboyClient {
     }
 
     public func issue(in repo: ForgeRepo, number: Int) async throws -> ForgeIssueDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = Self.repoPath(repo) + "/issues/\(number)"
         let (data, _) = try await transport.send(base, bearer: bearer)
@@ -232,6 +234,7 @@ extension GitboyClient {
 
     public func createIssue(in repo: ForgeRepo, title: String,
                             body: String) async throws -> ForgeIssue {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let payload = try JSONSerialization.data(withJSONObject: ["title": title, "body": body])
         let (data, _) = try await transport.send(Self.repoPath(repo) + "/issues",
@@ -250,6 +253,7 @@ extension GitboyClient {
     /// gitboy keeps an issue's and a pull request's conversation behind the
     /// same route, keyed by the number they share.
     func postComment(repo: ForgeRepo, number: Int, body: String) async throws -> ForgeComment {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let payload = try JSONSerialization.data(withJSONObject: ["body": body])
         let (data, _) = try await transport.send(
@@ -264,6 +268,7 @@ extension GitboyClient {
 
     public func setState(of issue: ForgeIssue,
                          to state: ForgeIssueState) async throws -> ForgeIssue {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let base = "\(Self.repoPath(issue.repo))/issues/\(issue.number)"
         let payload = try JSONSerialization.data(withJSONObject: ["state": state.rawValue])
@@ -299,6 +304,7 @@ extension GitboyClient {
 
 extension GitboyClient {
     public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         var fields: [String: String] = [:]
         fields["title"] = title
         fields["body"] = body
@@ -307,6 +313,7 @@ extension GitboyClient {
     }
 
     public func setLabels(_ names: [String], on issue: ForgeIssue) async throws -> [ForgeLabel] {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         var ids: [String] = []
         if !names.isEmpty {
@@ -325,20 +332,24 @@ extension GitboyClient {
     }
 
     public func setAssignees(_ logins: [String], on issue: ForgeIssue) async throws -> ForgeIssue {
-        try await writeIssueTriage(issue, suffix: "/assignees", method: "PUT",
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
+        return try await writeIssueTriage(issue, suffix: "/assignees", method: "PUT",
                                    fields: ["usernames": logins], bearer: authorization())
     }
 
     public func labels(in repo: ForgeRepo) async throws -> [ForgeLabel] {
-        try await repositoryLabels(repo, bearer: authorization()).compactMap(\.forgeLabel)
+        guard repo.host == host else { throw ForgeError.invalidHost }
+        return try await repositoryLabels(repo, bearer: authorization()).compactMap(\.forgeLabel)
     }
 
     public func react(_ content: ForgeReaction, to issue: ForgeIssue) async throws {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         _ = try await transport.send(Self.issuePath(issue) + "/reactions/\(content.rawValue)",
                                      method: "PUT", bearer: authorization())
     }
 
     public func unreact(_ content: ForgeReaction, from issue: ForgeIssue) async throws {
+        guard issue.repo.host == host else { throw ForgeError.invalidHost }
         _ = try await transport.send(Self.issuePath(issue) + "/reactions/\(content.rawValue)",
                                      method: "DELETE", bearer: authorization())
     }

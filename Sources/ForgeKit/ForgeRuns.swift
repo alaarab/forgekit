@@ -125,6 +125,27 @@ public struct ForgeRunDetail: Codable, Hashable, Sendable {
     }
 }
 
+/// Identifies the job and sign-in a live log belongs to, so a view starts
+/// over when either changes. No credential is part of this key.
+package struct ForgeLogSource: Hashable, Sendable {
+    private let jobID: String
+    private var session: UUID?
+    private var instance: ObjectIdentifier?
+
+    package init(forge: any Forge, job: ForgeJob) {
+        jobID = job.id
+        if let gitboy = forge as? GitboyClient {
+            session = gitboy.watchers.session
+        } else if let transport = (forge as? GitHubForge)?.base as? GitHubHTTPTransport {
+            session = transport.watchers.session
+        } else if type(of: forge) is AnyClass {
+            instance = ObjectIdentifier(forge as AnyObject)
+        }
+        // A value-type adapter has no stable identity. The job alone keeps the
+        // log from restarting whenever its parent view is redrawn.
+    }
+}
+
 /// A chunk of a job log. `offset` is the byte offset of the next chunk to ask for.
 public enum ForgeLogEvent: Equatable, Sendable {
     case text(String)

@@ -44,6 +44,35 @@
 - `ForgeCapabilities.codeBrowsing` lets apps show browsing on supported
   transports.
 
+### Fixed
+
+- A resource from another host is refused with `invalidHost` instead of
+  being read or changed on the client's own host.
+- Changing the token ends live logs and watches. It also stops a change that
+  was waiting on a lookup and discards late GitHub responses.
+- Shared Keychain sign-out no longer restores an older private credential.
+  Interrupted upgrades keep the newer token, and a damaged legacy item no
+  longer blocks sign-out.
+- Android lists credentials without a login. `AndroidKeystoreCredentialStore`
+  throws `CredentialStoreCorrupt` or `CredentialStoreUnavailable`, and `reset()`
+  clears a store that can't be read.
+- Merges report `merged: false` as refused and throw `invalidResponse` for an
+  unreadable answer. Automatic merges require a head commit, and rebase
+  merges require the target commit.
+- Pull requests show failing checks beyond the first hundred. Android matches
+  Swift for checks, mergeability, dismissed reviews and automatic merges.
+- Device sign-in stops at expiry. Oversized intervals and retry delays no
+  longer crash.
+- Idle pipeline watches survive server timeouts, and interrupted logs resume
+  from the last complete chunk. GitHub run watches end when a completed run
+  requires action.
+- `ForgePagedList.refresh(with:)` resumes from the new cursor when the first
+  page's boundary moves, so displaced rows stay reachable.
+- Log downloads and `ForgeLiveLogView` keep the newest 512 KiB in memory.
+- ForgeUI follows the preferred text size, shows mode changes beside edits,
+  and keeps diff lines that begin with a combining mark.
+- Archived GitHub repositories are marked as archived.
+
 ### Upgrading
 
 - Keep the same Keychain service. Host-only credentials move to account keys

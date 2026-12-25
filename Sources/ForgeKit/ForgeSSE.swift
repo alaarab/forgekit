@@ -134,13 +134,15 @@ public enum ForgeLogStreamEvent: Equatable, Sendable {
 /// Keeps a log screen to the end of a long job log. Both hosts share it so a
 /// 40 MB log reads, and looks, the same on either.
 public enum ForgeLogTrim {
+    public static let defaultLimit = 512 * 1024
+
     /// Says, in the text itself, that the start of the log is missing.
     public static let trimmedPrefix = "… earlier output trimmed\n"
 
     /// The last `limit` bytes of `text`, prefixed with `trimmedPrefix` when
     /// anything was dropped. A split multi-byte character at the cut is
     /// dropped whole instead of becoming a replacement character.
-    public static func lastBytes(_ text: String, limit: Int = 512 * 1024) -> String {
+    public static func lastBytes(_ text: String, limit: Int = defaultLimit) -> String {
         let bound = max(0, limit)
         guard text.utf8.count > bound else { return text }
         let suffix = text.utf8.suffix(bound).drop { ($0 & 0xC0) == 0x80 }

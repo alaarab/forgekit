@@ -242,6 +242,7 @@ extension GitboyRunJobDTO {
 
 extension GitboyClient {
     public func runs(in repo: ForgeRepo, branch: String?, cursor: String?) async throws -> ForgePage<ForgeRun> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         var query = [
             // `paginated=true` asks for {items, next_cursor}; an older gitboy
             // ignores it and answers a bare array, which decodes the same.
@@ -266,6 +267,7 @@ extension GitboyClient {
     }
 
     public func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let (data, _) = try await transport.send(
             "\(Self.repoPath(repo))/pipelines/\(Self.runSegment(runID))", bearer: bearer)
@@ -290,6 +292,7 @@ extension GitboyClient {
     }
 
     public func perform(_ action: ForgeRunAction, on run: ForgeRun) async throws {
+        guard run.repo.host == host else { throw ForgeError.invalidHost }
         switch action {
         case .rerunAll:
             throw ForgeError.server(status: 0, message: "gitboy can't re-run a whole pipeline.")
@@ -301,6 +304,7 @@ extension GitboyClient {
     }
 
     public func perform(_ action: ForgeJobAction, on job: ForgeJob) async throws {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
         let endpoint: String
         switch action {
@@ -312,6 +316,7 @@ extension GitboyClient {
     }
 
     public func log(of job: ForgeJob) async throws -> String {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
         let bearer = try authorization()
         // A job route is repo-scoped in gitboy, the same as the pipeline calls.
@@ -320,13 +325,14 @@ extension GitboyClient {
             accept: "text/plain", bearer: bearer)
         // The same origin pinning as `send`: a log is never fetched from a host
         // the bearer token was not issued for.
-        let (data, response) = try await transport.session.data(
-            for: request, delegate: GitboyRedirectPolicy(host: host))
-        guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
+        let response = try await transport.session.forgeBoundedResponse(
+            for: request, limit: ForgeLogTrim.defaultLimit, keepingTail: true,
+            redirects: GitboyRedirectPolicy(host: host))
+        let http = response.http
         guard (200..<300).contains(http.statusCode) else {
-            throw GitboyTransport.error(status: http.statusCode, headers: http, data: data)
+            throw GitboyTransport.error(status: http.statusCode, headers: http, data: response.data)
         }
-        return ForgeLogTrim.lastBytes(String(decoding: data, as: UTF8.self))
+        return response.logText
     }
 
     /// Follows pipeline events until the run finishes.
@@ -335,33 +341,33 @@ extension GitboyClient {
     }
 
     nonisolated func watch(_ run: ForgeRun, poller: ForgePoller) -> AsyncThrowingStream<ForgeRunDetail, Error> {
-        ForgeWatchers.stream { continuation in
-            try await self.withWatch(continuation) {
-                #if os(Linux)
+        watchers.stream { continuation in
+            guard run.repo.host == self.host else { throw ForgeError.invalidHost }
+            #if os(Linux)
+            try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
+                try await self.run(in: run.repo, id: run.runID)
+            }
+            #else
+            do {
+                try await self.streamRun(run, into: continuation, poller: poller)
+            } catch is GitboyRunEventsUnavailable {
                 try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
                     try await self.run(in: run.repo, id: run.runID)
                 }
-                #else
-                do {
-                    try await self.streamRun(run, into: continuation, poller: poller)
-                } catch is GitboyRunEventsUnavailable {
-                    try await poller.poll(into: continuation, finished: { $0.run.status.isTerminal }) {
-                        try await self.run(in: run.repo, id: run.runID)
-                    }
-                }
-                #endif
             }
+            #endif
         }
     }
 
     /// Live log over gitboy's SSE endpoint. The stream is re-opened once, from
     /// the last byte delivered, if the connection drops before `done`.
     public nonisolated func liveLog(of job: ForgeJob) -> AsyncThrowingStream<ForgeLogEvent, Error> {
-        let (stream, continuation) = AsyncThrowingStream<ForgeLogEvent, Error>.makeStream()
-        let id = UUID()
-        let worker = Task { await self.streamLog(id: id, of: job, into: continuation) }
-        continuation.onTermination = { _ in worker.cancel() }
-        return stream
+        guard job.run.repo.host == host else {
+            return AsyncThrowingStream { $0.finish(throwing: ForgeError.invalidHost) }
+        }
+        return watchers.stream { continuation in
+            try await self.streamLog(of: job, into: continuation)
+        }
     }
 }
 
@@ -440,14 +446,19 @@ extension GitboyClient {
 
         var parser = ForgeSSEParser()
         for try await byte in bytes {
+            try Task.checkCancellation()
             guard let event = try parser.feed(byte) else { continue }
             if try forward(event, into: continuation, lastNext: &lastNext) { return true }
         }
         // A server that closes right after `done` without the dispatching blank
         // line still ends this stream as finished, not as a dropped socket.
-        if let event = try parser.finish(),
-           try forward(event, into: continuation, lastNext: &lastNext) {
-            return true
+        if let event = try parser.finish() {
+            // Only an undispatched event at EOF can be a partial JSON frame.
+            // Reconnect at the last complete chunk without advancing its offset.
+            guard (try? JSONSerialization.jsonObject(with: Data(event.data.utf8))) != nil else {
+                return false
+            }
+            return try forward(event, into: continuation, lastNext: &lastNext)
         }
         return false
     }
@@ -488,67 +499,31 @@ extension GitboyClient {
         }
     }
 
-    private func streamLog(id: UUID, of job: ForgeJob,
-                           into continuation: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation) async {
-        guard !job.jobID.isEmpty else {
-            continuation.finish(throwing: ForgeError.invalidResponse)
-            return
-        }
-        // Held so `invalidate()` can end this stream and its task: finishing the
-        // continuation runs `onTermination`, which cancels the worker.
-        guard !invalidated else {
-            continuation.finish(throwing: ForgeError.notSignedIn)
-            return
-        }
-        logStreams[id] = continuation
-        defer { logStreams[id] = nil }
-        do {
-            var next = 0
-            // A dropped connection is retried once. A stream the server closed
-            // on its time limit is not a failure and is always picked up again.
-            var failures = 0
-            while true {
-                guard !Task.isCancelled else {
-                    continuation.finish()
-                    return
-                }
-                // A reconnect after `invalidate()` is signed out, not retried
-                // with the token this stream started with.
-                guard !invalidated else { throw ForgeError.notSignedIn }
-                // Read at reconnect time, never a copy taken when the stream
-                // began.
-                let bearer = try authorization()
-                do {
-                    if try await pumpLog(of: job, bearer: bearer, from: next,
-                                         into: continuation, lastNext: &next) {
-                        return
-                    }
-                    // Ended without `done`.
-                    if failures >= 1 { throw ForgeError.invalidResponse }
-                } catch is GitboyStreamTimeout {
-                    continue
-                } catch {
-                    if Task.isCancelled {
-                        continuation.finish()
-                        return
-                    }
-                    // The server's own refusal is its answer, not a dropped
-                    // socket: only a transport failure is worth one retry.
-                    if error is ForgeError || failures >= 1 { throw error }
-                }
-                failures += 1
+    private func streamLog(of job: ForgeJob,
+                           into continuation: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation) async throws {
+        guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
+        let bearer = try authorization()
+        var next = 0
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                if try await pumpLog(of: job, bearer: bearer, from: next,
+                                     into: continuation, lastNext: &next) { return }
+                if failures >= 1 { throw ForgeError.invalidResponse }
+            } catch is GitboyStreamTimeout {
+                continue
+            } catch let error as ForgeError {
+                throw error
+            } catch {
+                if failures >= 1 { throw ForgeError.invalidResponse }
             }
-        } catch {
-            if let forge = error as? ForgeError {
-                continuation.finish(throwing: forge)
-            } else {
-                continuation.finish(throwing: ForgeError.invalidResponse)
-            }
+            failures += 1
         }
     }
 }
 
-/// gitboy closed a log stream on its time limit; the job is still running.
+/// gitboy closed a stream on its time limit while work was still running.
 struct GitboyStreamTimeout: Error {}
 
 #if !os(Linux)
@@ -565,6 +540,11 @@ extension GitboyClient {
             do {
                 if try await pumpRun(run, state: &state, into: continuation) { return }
                 disconnect = ForgeError.invalidResponse
+            } catch is GitboyStreamTimeout {
+                // A normal server rotation is a healthy connection, even
+                // when no changes arrived since the last acknowledged ID.
+                retries = 0
+                continue
             } catch ForgeError.rateLimited(let until) {
                 try await poller.waitForRateLimit(until: until, minimum: 1)
                 continue
@@ -627,7 +607,7 @@ private struct GitboyRunWatchState {
     private var previous: ForgeRunDetail?
     private(set) var lastEventID: String?
 
-    /// A nil result leaves this connection open. False asks for a reconnect.
+    /// A nil result leaves this connection open.
     mutating func receive(
         _ event: ForgeSSEEvent, for run: ForgeRun, pending: inout [ForgeSSEEvent],
         into continuation: AsyncThrowingStream<ForgeRunDetail, Error>.Continuation
@@ -644,7 +624,7 @@ private struct GitboyRunWatchState {
                 throw ForgeError.invalidResponse
             }
             switch status.lowercased() {
-            case "timeout": return false
+            case "timeout": throw GitboyStreamTimeout()
             case "access_revoked": throw ForgeError.unauthorized("Access to this pipeline was revoked.")
             case "deleted": throw ForgeError.notFound
             default:

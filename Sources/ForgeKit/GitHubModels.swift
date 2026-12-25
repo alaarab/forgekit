@@ -28,6 +28,7 @@ public struct GitHubRepo: Codable, Equatable, Identifiable, Sendable {
     public let defaultBranch: String
     public let pushedAt: String?
     public let permissions: Permissions?
+    public let isArchived: Bool?
 
     public init(id: Int, fullName: String, name: String, owner: Owner,
                 isPrivate: Bool, defaultBranch: String, pushedAt: String?,
@@ -40,6 +41,7 @@ public struct GitHubRepo: Codable, Equatable, Identifiable, Sendable {
         self.defaultBranch = defaultBranch
         self.pushedAt = pushedAt
         self.permissions = permissions
+        self.isArchived = nil
     }
 
     public struct Owner: Codable, Equatable, Sendable {
@@ -62,6 +64,7 @@ public struct GitHubRepo: Codable, Equatable, Identifiable, Sendable {
         case id, name, owner, permissions
         case fullName = "full_name"
         case isPrivate = "private"
+        case isArchived = "archived"
         case defaultBranch = "default_branch"
         case pushedAt = "pushed_at"
     }
@@ -106,13 +109,12 @@ public enum GitHubError: Error, LocalizedError, Sendable {
         case .shaConflict(let path):
             return "\(path) changed on GitHub while editing."
         case .rateLimited(let resetAt, let retryAfter):
-            if let retryAfter {
+            if let retryAfter, retryAfter >= 0, let seconds = Int(exactly: retryAfter.rounded(.up)) {
                 return "GitHub is throttling requests (secondary rate limit) — retry in "
-                    + Self.wait(Int(retryAfter.rounded(.up))) + "."
+                    + Self.wait(seconds) + "."
             }
-            if let resetAt, resetAt.timeIntervalSinceNow > 0 {
-                return "GitHub rate limit reached — try again in about "
-                    + Self.wait(Int(resetAt.timeIntervalSinceNow.rounded(.up))) + "."
+            if let resetAt, let seconds = Int(exactly: resetAt.timeIntervalSinceNow.rounded(.up)), seconds > 0 {
+                return "GitHub rate limit reached — try again in about " + Self.wait(seconds) + "."
             }
             return "GitHub rate limit reached — try again shortly."
         case .notAuthenticated:

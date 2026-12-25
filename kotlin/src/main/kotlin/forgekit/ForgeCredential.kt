@@ -2,12 +2,16 @@ package forgekit
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -38,6 +42,16 @@ data class ForgeCredential(
 @Serializable
 data class ForgeAccountID(val host: ForgeHost, val login: String)
 
+internal fun ForgeCredential.account() = ForgeAccountID(host, user?.login?.lowercase()?.ifBlank { "" } ?: "")
+
+internal fun List<ForgeCredential>.saving(credential: ForgeCredential): List<ForgeCredential> {
+    val account = credential.account()
+    return filterNot {
+        val stored = it.account()
+        stored == account || (stored.host == account.host && stored.login.isEmpty())
+    } + credential
+}
+
 interface ForgeCredentialStore {
     suspend fun save(credential: ForgeCredential)
     suspend fun read(host: ForgeHost): ForgeCredential?
@@ -48,18 +62,43 @@ interface ForgeCredentialStore {
     suspend fun delete(host: ForgeHost)
 }
 
+/** This namespace cannot be read with the stored data and key. Never reset automatically. */
+class CredentialStoreCorrupt : IOException("The saved forge credentials cannot be recovered.")
+
+/** Access failed. Keep the file and retry when storage and the Keystore are available. */
+class CredentialStoreUnavailable(cause: Throwable) : IOException("The forge credential store is unavailable.", cause)
+
+internal interface CredentialFile {
+    fun read(): ByteArray?
+    fun write(bytes: ByteArray)
+    fun delete()
+}
+
+internal interface CredentialKeys {
+    fun key(alias: String, create: Boolean): SecretKey?
+    fun delete(alias: String)
+}
+
 /** App-private, atomic storage encrypted with a non-exportable Android Keystore key. */
-class AndroidKeystoreCredentialStore(context: Context, namespace: String = "default") : ForgeCredentialStore {
-    init {
-        require(namespace.matches(Regex("[A-Za-z0-9_-]{1,64}"))) { "Invalid credential store namespace." }
+class AndroidKeystoreCredentialStore internal constructor(
+    private val alias: String,
+    private val file: CredentialFile,
+    private val keys: CredentialKeys,
+) : ForgeCredentialStore {
+    constructor(context: Context, namespace: String = "default") : this(
+        credentialAlias(namespace),
+        AndroidCredentialFile(File(context.noBackupFilesDir, credentialAlias(namespace))),
+        AndroidCredentialKeys,
+    )
+
+    /** Permanently discard every account in this namespace, even when it cannot be decrypted. */
+    suspend fun reset() = storage {
+        file.delete()
+        keys.delete(alias)
     }
 
-    private val alias = "forgekit.credentials.$namespace"
-    private val file = AtomicFile(File(context.noBackupFilesDir, alias))
-
     override suspend fun save(credential: ForgeCredential) = update { entries ->
-        val account = credential.account()
-        entries.filterNot { it.host == credential.host && it.account() == account } + credential
+        entries.saving(credential)
     }
 
     override suspend fun read(host: ForgeHost): ForgeCredential? = access { entries ->
@@ -71,7 +110,7 @@ class AndroidKeystoreCredentialStore(context: Context, namespace: String = "defa
     }
 
     override suspend fun accounts(host: ForgeHost?): List<ForgeAccountID> = access { entries ->
-        entries.asReversed().filter { host == null || it.host == host }.mapNotNull { it.account() }
+        entries.asReversed().filter { host == null || it.host == host }.map { it.account() }
     }
 
     override suspend fun setDefault(account: ForgeAccountID) = update { entries ->
@@ -89,9 +128,6 @@ class AndroidKeystoreCredentialStore(context: Context, namespace: String = "defa
         entries.filterNot { it === current }
     }
 
-    private fun ForgeCredential.account(): ForgeAccountID? =
-        user?.login?.takeIf(String::isNotBlank)?.let { ForgeAccountID(host, it.lowercase()) }
-
     private fun ForgeAccountID.normalized() = copy(login = login.lowercase())
 
     private suspend fun update(transform: (List<ForgeCredential>) -> List<ForgeCredential>) = access { entries ->
@@ -99,26 +135,42 @@ class AndroidKeystoreCredentialStore(context: Context, namespace: String = "defa
         if (updated != entries) write(updated)
     }
 
-    private suspend fun <T> access(action: (List<ForgeCredential>) -> T): T = withContext(Dispatchers.IO) {
-        synchronized(lock) { action(load()) }
+    private suspend fun <T> access(action: (List<ForgeCredential>) -> T): T = storage { action(load()) }
+
+    private suspend fun <T> storage(action: () -> T): T = withContext(Dispatchers.IO) {
+        try {
+            synchronized(lock) { action() }
+        } catch (failure: ForgeError) {
+            throw failure
+        } catch (failure: CredentialStoreCorrupt) {
+            throw failure
+        } catch (_: AEADBadTagException) {
+            throw CredentialStoreCorrupt()
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            throw CredentialStoreCorrupt()
+        } catch (failure: GeneralSecurityException) {
+            throw CredentialStoreUnavailable(failure)
+        } catch (failure: ProviderException) {
+            throw CredentialStoreUnavailable(failure)
+        } catch (failure: SecurityException) {
+            throw CredentialStoreUnavailable(failure)
+        } catch (failure: IOException) {
+            throw CredentialStoreUnavailable(failure)
+        }
     }
 
     private fun load(): List<ForgeCredential> {
-        val bytes = try {
-            file.openRead().use { it.readBytes() }
-        } catch (failure: FileNotFoundException) {
-            if (file.baseFile.exists()) throw failure
-            return emptyList()
-        }
-        if (bytes.size < 29 || bytes[0] != formatVersion) throw IOException("Invalid forge credential store.")
+        val bytes = file.read() ?: return emptyList()
+        if (bytes.size < 29 || bytes[0] != formatVersion) throw CredentialStoreCorrupt()
         val cipher = Cipher.getInstance(transformation)
-        cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, bytes, 1, 12))
+        val key = keys.key(alias, create = false) ?: throw CredentialStoreCorrupt()
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 1, 12))
         cipher.updateAAD(alias.toByteArray())
         val plaintext = cipher.doFinal(bytes, 13, bytes.size - 13)
         return try {
             forgeJson.decodeFromString<List<ForgeCredential>>(plaintext.decodeToString())
         } catch (_: IllegalArgumentException) {
-            throw IOException("Invalid forge credential store.")
+            throw CredentialStoreCorrupt()
         } finally {
             plaintext.fill(0)
         }
@@ -126,16 +178,40 @@ class AndroidKeystoreCredentialStore(context: Context, namespace: String = "defa
 
     private fun write(credentials: List<ForgeCredential>) {
         val cipher = Cipher.getInstance(transformation)
-        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+        cipher.init(Cipher.ENCRYPT_MODE, keys.key(alias, create = true) ?: throw IOException("Missing credential key."))
         cipher.updateAAD(alias.toByteArray())
         val plaintext = forgeJson.encodeToString(credentials).toByteArray()
         val encrypted = try { cipher.doFinal(plaintext) } finally { plaintext.fill(0) }
         check(cipher.iv.size == 12)
+        file.write(byteArrayOf(formatVersion) + cipher.iv + encrypted)
+    }
+
+    private companion object {
+        val lock = Any()
+        const val transformation = "AES/GCM/NoPadding"
+        const val formatVersion: Byte = 1
+
+        fun credentialAlias(namespace: String): String {
+            require(namespace.matches(Regex("[A-Za-z0-9_-]{1,64}"))) { "Invalid credential store namespace." }
+            return "forgekit.credentials.$namespace"
+        }
+    }
+}
+
+private class AndroidCredentialFile(path: File) : CredentialFile {
+    private val file = AtomicFile(path)
+
+    override fun read(): ByteArray? = try {
+        file.openRead().use { it.readBytes() }
+    } catch (failure: FileNotFoundException) {
+        if (file.baseFile.exists()) throw failure
+        null
+    }
+
+    override fun write(bytes: ByteArray) {
         val stream = file.startWrite()
         try {
-            stream.write(formatVersion.toInt())
-            stream.write(cipher.iv)
-            stream.write(encrypted)
+            stream.write(bytes)
             file.finishWrite(stream)
         } catch (failure: Throwable) {
             file.failWrite(stream)
@@ -143,10 +219,21 @@ class AndroidKeystoreCredentialStore(context: Context, namespace: String = "defa
         }
     }
 
-    private fun key(create: Boolean): SecretKey {
+    override fun delete() {
+        file.delete()
+        if (file.baseFile.exists()) throw IOException("Could not reset the forge credential file.")
+    }
+}
+
+private object AndroidCredentialKeys : CredentialKeys {
+    override fun delete(alias: String) {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+    }
+
+    override fun key(alias: String, create: Boolean): SecretKey? {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        if (!create) throw IOException("The forge credential key is unavailable.")
+        if (!create) return null
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -155,11 +242,5 @@ class AndroidKeystoreCredentialStore(context: Context, namespace: String = "defa
                 .build())
             generateKey()
         }
-    }
-
-    private companion object {
-        val lock = Any()
-        const val transformation = "AES/GCM/NoPadding"
-        const val formatVersion: Byte = 1
     }
 }

@@ -18,7 +18,9 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     private let session: URLSession
     private var token: String?
-    private var watchers = ForgeWatchers()
+    private(set) var generation = UUID()
+    @TaskLocal private static var operationGeneration: UUID?
+    nonisolated let watchers = ForgeWatchers()
     /// Runs before every request; throwing refuses it. An app's demo mode
     /// uses this to keep sample screens off the network.
     private let preflight: (@Sendable () throws -> Void)?
@@ -46,22 +48,27 @@ public actor GitHubHTTPTransport: GitHubTransport {
     }
 
     public func setToken(_ token: String?) {
-        if self.token != token { watchers.signOut() }
+        if self.token != token {
+            generation = UUID()
+            watchers.signOut()
+        }
         self.token = token
         // An ETag belongs to what the old token could see.
         etags.removeAll()
     }
 
-    func withWatch<State: Sendable>(
-        _ continuation: AsyncThrowingStream<State, Error>.Continuation,
-        work: @Sendable () async throws -> Void
-    ) async throws {
-        try Task.checkCancellation()
-        guard token != nil else { throw ForgeError.notSignedIn }
-        let id = UUID()
-        watchers.track(id, continuation)
-        defer { watchers.remove(id) }
-        try await work()
+    func checkGeneration(_ expected: UUID) throws {
+        guard generation == expected else { throw GitHubError.notAuthenticated }
+    }
+
+    /// Keep an operation's account across actor hops, including the gap
+    /// between reading a pull's node ID and submitting its mutation.
+    func withCredential<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
+        let expected = Self.operationGeneration ?? generation
+        try checkGeneration(expected)
+        let result = try await Self.$operationGeneration.withValue(expected, operation: work)
+        try checkGeneration(expected)
+        return result
     }
 
     // MARK: - Request plumbing
@@ -112,8 +119,10 @@ public actor GitHubHTTPTransport: GitHubTransport {
                         accept: String = "application/vnd.github+json",
                         etagKey: String? = nil,
                         body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+        let expected = generation
         let req = try makeRequest(path, method: method, accept: accept, etagKey: etagKey, body: body)
         let (data, response) = try await session.forgeData(for: req, delegate: GitHubRedirectPolicy.shared)
+        try checkGeneration(expected)
         guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
 
         try Self.checkRateLimit(http, data: data)
@@ -123,17 +132,22 @@ public actor GitHubHTTPTransport: GitHubTransport {
         return (data, http)
     }
 
-    func boundedRequest(_ path: String, accept: String, limit: Int) async throws -> ForgeBoundedResponse {
+    func boundedRequest(_ path: String, accept: String, limit: Int,
+                        keepingTail: Bool = false) async throws -> ForgeBoundedResponse {
+        let expected = generation
         let request = try makeRequest(path, method: "GET", accept: accept, etagKey: nil, body: nil)
-        let response = try await session.forgeBoundedResponse(for: request, limit: limit,
+        let response = try await session.forgeBoundedResponse(for: request, limit: limit, keepingTail: keepingTail,
                                                               redirects: GitHubRedirectPolicy.shared)
+        try checkGeneration(expected)
         try Self.checkRateLimit(response.http, data: response.data)
         return response
     }
 
     private func makeRequest(_ path: String, method: String, accept: String,
                              etagKey: String?, body: Data?) throws -> URLRequest {
+        try Task.checkCancellation()
         try preflight?()
+        if let expected = Self.operationGeneration { try checkGeneration(expected) }
         guard let token else { throw GitHubError.notAuthenticated }
         // Not appendingPathComponent — several paths carry query strings
         // ("?recursive=1"), which it would percent-encode.
@@ -177,9 +191,9 @@ public actor GitHubHTTPTransport: GitHubTransport {
     /// would relabel every permissions 403 as a rate limit.
     public static func rateLimitError(_ http: HTTPURLResponse, data: Data) -> GitHubError? {
         let reset = http.value(forHTTPHeaderField: "x-ratelimit-reset")
-            .flatMap(TimeInterval.init)
+            .flatMap(forgeRateLimitSeconds)
             .map { Date(timeIntervalSince1970: $0) }
-        let retryAfter = http.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init)
+        let retryAfter = http.value(forHTTPHeaderField: "retry-after").flatMap(forgeRateLimitSeconds)
 
         if http.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0" {
             return .rateLimited(resetAt: reset, retryAfter: retryAfter)

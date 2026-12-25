@@ -105,6 +105,7 @@ extension GitHubForge {
 
     public func runs(in repo: ForgeRepo, branch: String?,
                      cursor: String?) async throws -> ForgePage<ForgeRun> {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let page = max(1, Int(cursor ?? "") ?? 1)
         let rows = try await client.workflowRuns(owner: repo.owner, repo: repo.name,
                                                  branch: branch, page: page,
@@ -114,16 +115,24 @@ extension GitHubForge {
     }
 
     public func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
+        try await github { try await loadRun(in: repo, id: runID) }
+    }
+
+    private func loadRun(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.workflowRun(owner: repo.owner, repo: repo.name, runID: runID)
         let run = dto.forgeRun(repo: repo)
         let rows = try await client.workflowRunJobs(owner: repo.owner, repo: repo.name, runID: runID)
         let jobs = Self.forgeJobs(rows, run: run)
         let failed = jobs.contains { $0.status == .failed }
+        // Both an approval wait and a completed action_required display as
+        // .waiting. GitHub's lifecycle status determines which actions remain.
+        let completed = dto.status?.lowercased() == "completed"
         return ForgeRunDetail(run: run,
                               jobs: jobs,
-                              canRerunAll: run.status.isTerminal,
-                              canRetryFailed: run.status.isTerminal && failed,
-                              canCancel: !run.status.isTerminal)
+                              canRerunAll: completed,
+                              canRetryFailed: completed && failed,
+                              canCancel: !completed)
     }
 
     /// Polls the run and its jobs until the run finishes.
@@ -132,7 +141,7 @@ extension GitHubForge {
     }
 
     func watch(_ run: ForgeRun, poller: ForgePoller) -> AsyncThrowingStream<ForgeRunDetail, Error> {
-        pollWatch(using: poller, finished: { $0.run.status.isTerminal }) {
+        pollWatch(using: poller, finished: { $0.canRerunAll }) {
             try await self.run(in: run.repo, id: run.runID)
         }
     }
@@ -153,6 +162,7 @@ extension GitHubForge {
     }
 
     public func perform(_ action: ForgeRunAction, on run: ForgeRun) async throws {
+        guard run.repo.host == host else { throw ForgeError.invalidHost }
         switch action {
         case .rerunAll:
             try await client.rerunRun(owner: run.repo.owner, repo: run.repo.name, runID: run.runID)
@@ -164,6 +174,7 @@ extension GitHubForge {
     }
 
     public func perform(_ action: ForgeJobAction, on job: ForgeJob) async throws {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         switch action {
         case .retry:
             try await client.rerunJob(owner: job.run.repo.owner, repo: job.run.repo.name, jobID: job.jobID)
@@ -176,6 +187,13 @@ extension GitHubForge {
     }
 
     public func log(of job: ForgeJob) async throws -> String {
+        guard job.run.repo.host == host else { throw ForgeError.invalidHost }
+        if let transport = base as? GitHubHTTPTransport {
+            return try await github {
+                try await transport.jobLog(owner: job.run.repo.owner, repo: job.run.repo.name,
+                                           jobID: job.jobID, limit: ForgeLogTrim.defaultLimit)
+            }
+        }
         let text = try await client.jobLog(owner: job.run.repo.owner, repo: job.run.repo.name,
                                            jobID: job.jobID)
         return ForgeLogTrim.lastBytes(text)
@@ -185,26 +203,22 @@ extension GitHubForge {
     /// nothing and polls the run every 5 s, then yields the whole log once and
     /// `.finished`. The UI keeps the same two events either way.
     public func liveLog(of job: ForgeJob) -> AsyncThrowingStream<ForgeLogEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    var status = job.status
-                    while !status.isTerminal {
-                        try await Task.sleep(nanoseconds: Self.liveLogPollNanos)
-                        let detail = try await self.run(in: job.run.repo, id: job.run.runID)
-                        status = detail.jobs.first { $0.jobID == job.jobID }?.status ?? detail.run.status
-                    }
-                    let text = try await self.log(of: job)
-                    if !text.isEmpty { continuation.yield(.text(text)) }
-                    continuation.yield(.finished(status))
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
+        guard job.run.repo.host == host else {
+            return AsyncThrowingStream { $0.finish(throwing: ForgeError.invalidHost) }
+        }
+        return watchStream { continuation in
+            var status = job.status
+            while !status.isTerminal {
+                try await Task.sleep(nanoseconds: Self.liveLogPollNanos)
+                let detail = try await self.run(in: job.run.repo, id: job.run.runID)
+                let current = detail.jobs.first { $0.jobID == job.jobID }
+                status = current?.status ?? detail.run.status
+                // A completed run that requires action still reads as waiting.
+                if detail.canRerunAll || current?.finishedAt != nil { break }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            let text = try await self.log(of: job)
+            if !text.isEmpty { continuation.yield(.text(text)) }
+            continuation.yield(.finished(status))
         }
     }
 }

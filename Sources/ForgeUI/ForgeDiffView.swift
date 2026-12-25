@@ -1,3 +1,27 @@
+extension ForgeDiffParser.File {
+    /// File operations and mode changes are independent of textual hunks.
+    var headerDetails: [String] {
+        var details: [String] = []
+        let kind = isBinary ? "Binary file" : "File"
+        switch change {
+        case .added: details.append(kind + " added")
+        case .deleted: details.append(kind + " deleted")
+        case .renamed: details.append(kind + " renamed")
+        case .copied: details.append(kind + " copied")
+        case .modified: if isBinary { details.append("Binary file modified") }
+        }
+        if hunks.isEmpty && !isBinary {
+            details += metadata
+        } else {
+            details += metadata.filter {
+                $0.hasPrefix("old mode ") || $0.hasPrefix("new mode ") ||
+                $0.hasPrefix("new file mode ") || $0.hasPrefix("deleted file mode ")
+            }
+        }
+        return details
+    }
+}
+
 #if canImport(SwiftUI)
 import ForgeKit
 import SwiftUI
@@ -6,7 +30,7 @@ import SwiftUI
 public struct ForgeDiffView: View {
     private let files: [ForgeDiffParser.File]
 
-    @Environment(\.forgeUITheme) private var theme
+    @ScaledForgeTheme private var theme
     @Environment(\.colorScheme) private var scheme
 
     public init(diff: ForgePullDiff) {
@@ -43,6 +67,7 @@ public struct ForgeDiffView: View {
     }
 
     private func fileHeader(_ file: ForgeDiffParser.File, path: String) -> some View {
+        let details = file.headerDetails
         let title: String
         if let old = file.oldPath, old != path {
             title = "\(old) → \(path)"
@@ -52,12 +77,8 @@ public struct ForgeDiffView: View {
         return VStack(alignment: .leading, spacing: 0) {
             label(title, color: theme.text, bold: true)
                 .accessibilityAddTraits(.isHeader)
-            if file.isBinary {
-                label("Binary file", color: theme.secondaryText)
-            } else if file.hunks.isEmpty {
-                ForEach(file.metadata.indices, id: \.self) { index in
-                    label(file.metadata[index], color: theme.secondaryText)
-                }
+            ForEach(details.indices, id: \.self) { index in
+                label(details[index], color: theme.secondaryText)
             }
         }
         .padding(.vertical, 4)

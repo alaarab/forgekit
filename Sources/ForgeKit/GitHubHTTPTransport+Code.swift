@@ -14,6 +14,7 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
     }
 
     public func file(in repo: ForgeRepo, ref: String?, path: String, maxBytes: Int) async throws -> ForgeFileContent {
+        let expected = generation
         guard maxBytes > 0, !path.isEmpty else {
             throw ForgeError.validation("A file path and a positive byte limit are required.")
         }
@@ -22,11 +23,13 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
         let file = try await inlineFile(endpoint, maxBytes: maxBytes, accept: "application/vnd.github.object+json")
         let revision = ref ?? repo.defaultBranch
         if let result = try file?.preview(ref: revision, maxBytes: maxBytes) { return result }
+        try checkGeneration(expected)
         return try await rawFile(endpoint, path: file?.path ?? path, ref: revision, maxBytes: maxBytes)
     }
 
     public func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent? {
-        let route = try Self.repoPath(owner: repo.owner, repo: repo.name) + "/readme"
+        let expected = generation
+        let route = try Self.repoPath(repo) + "/readme"
         let endpoint = Self.withQuery(route, [("ref", ref)])
         let maxBytes = ForgeFileContent.defaultMaxBytes
         let revision = ref ?? repo.defaultBranch
@@ -36,6 +39,7 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
             }
             if let result = try file.preview(ref: revision, maxBytes: maxBytes) { return result }
             let contents = try Self.contentsRoute(in: repo, path: file.path)
+            try checkGeneration(expected)
             return try await rawFile(Self.withQuery(contents, [("ref", ref)]), path: file.path,
                                      ref: revision, maxBytes: maxBytes)
         } catch ForgeError.notFound {
@@ -44,7 +48,7 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
     }
 
     public func branches(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeBranch> {
-        let route = try Self.repoPath(owner: repo.owner, repo: repo.name) + "/branches"
+        let route = try Self.repoPath(repo) + "/branches"
         let (branches, next) = try await codePage([GitHubBranch].self, route: route, cursor: cursor)
         return ForgePage(items: branches.map {
             ForgeBranch(name: $0.name, sha: $0.commit.sha, isDefault: $0.name == repo.defaultBranch,
@@ -53,31 +57,38 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
     }
 
     public func tags(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeTag> {
-        let route = try Self.repoPath(owner: repo.owner, repo: repo.name) + "/tags"
+        let route = try Self.repoPath(repo) + "/tags"
         let (tags, next) = try await codePage([GitHubTag].self, route: route, cursor: cursor)
         return ForgePage(items: tags.map { ForgeTag(name: $0.name, sha: $0.commit.sha) }, next: next)
     }
 
     public func commits(in repo: ForgeRepo, ref: String?, path: String?,
                         cursor: String?) async throws -> ForgePage<ForgeCommit> {
-        let route = try Self.repoPath(owner: repo.owner, repo: repo.name) + "/commits"
+        let route = try Self.repoPath(repo) + "/commits"
         let (commits, next) = try await codePage([GitHubCommit].self, route: route,
                                                  filters: [("sha", ref), ("path", path)], cursor: cursor)
         return ForgePage(items: commits.map(\.value), next: next)
     }
 
     public func commit(in repo: ForgeRepo, sha: String) async throws -> ForgeCommitDetail {
-        let route = try Self.repoPath(owner: repo.owner, repo: repo.name) + "/commits/"
+        let expected = generation
+        let route = try Self.repoPath(repo) + "/commits/"
         let detail = try await get(route + Self.encodePath(sha), as: GitHubCommit.self)
         // Use the returned SHA for the diff even if the caller passed a moving ref.
+        try checkGeneration(expected)
         let diffRoute = try route + Self.encodePath(detail.sha)
         let (data, http) = try await request(diffRoute, accept: "application/vnd.github.diff")
         try Self.ensureOK(http, data: data, path: diffRoute)
         return ForgeCommitDetail(commit: detail.value, diff: String(decoding: data, as: UTF8.self))
     }
 
+    private static func repoPath(_ repo: ForgeRepo) throws -> String {
+        guard repo.host == .github else { throw ForgeError.invalidHost }
+        return try repoPath(owner: repo.owner, repo: repo.name)
+    }
+
     private static func contentsRoute(in repo: ForgeRepo, path: String) throws -> String {
-        let root = try repoPath(owner: repo.owner, repo: repo.name) + "/contents"
+        let root = try repoPath(repo) + "/contents"
         return path.isEmpty ? root : try root + "/" + encodePath(path, nested: true)
     }
 

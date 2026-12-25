@@ -28,12 +28,14 @@ extension GitHubHTTPTransport {
     /// a re-run matrix does not arrive as two of everything. A run can still
     /// have more than 100 jobs, and only a short page ends the list.
     public func workflowRunJobs(owner: String, repo: String, runID: String) async throws -> [GitHubJobDTO] {
+        let expected = generation
         let base = try Self.repoPath(owner: owner, repo: repo)
             + "/actions/runs/" + Self.encodePath(runID) + "/jobs"
         var jobs: [GitHubJobDTO] = []
         var page = 1
         while true {
             try Task.checkCancellation()
+            try checkGeneration(expected)
             let path = page == 1 ? base + "?per_page=100&filter=latest"
                                  : base + "?per_page=100&filter=latest&page=\(page)"
             let rows = try await get(path, as: GitHubJobsPage.self).jobs
@@ -76,33 +78,29 @@ extension GitHubHTTPTransport {
     /// the 302 (and its `Location`) in hand, and the blob is then fetched with
     /// no credentials at all. Only https Locations are followed.
     public func jobLog(owner: String, repo: String, jobID: String) async throws -> String {
-        let path = try Self.repoPath(owner: owner, repo: repo)
-            + "/actions/jobs/" + Self.encodePath(jobID) + "/logs"
-        let (data, http) = try await request(path)
-        guard (300..<400).contains(http.statusCode) else {
-            // Answered inline (a same-origin redirect was followed, or the
-            // deployment serves logs directly): the body is the log.
-            try Self.ensureOK(http, data: data, path: path)
-            return String(decoding: data, as: UTF8.self)
-        }
-        guard let raw = http.value(forHTTPHeaderField: "Location"),
-              let location = GitHubLogURL.signed(raw) else {
-            throw GitHubError.invalidResponse
-        }
-        let (blob, blobResponse) = try await fetchWithoutCredentials(location)
-        try Self.ensureOK(blobResponse, data: blob, path: path)
-        return String(decoding: blob, as: UTF8.self)
+        // The low-level transport API still returns a complete log.
+        try await jobLog(owner: owner, repo: repo, jobID: jobID, limit: Int.max)
     }
 
-    /// The signed URL carries its own grant: no Authorization header, and no
-    /// cache — the client's session is already ephemeral.
-    private func fetchWithoutCredentials(_ url: URL) async throws -> (Data, HTTPURLResponse) {
-        var req = URLRequest(url: url)
-        req.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
-        let (data, response) = try await networkSession.forgeData(for: req,
-                                                             delegate: GitHubHTTPSOnlyRedirectPolicy.shared)
-        guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
-        return (data, http)
+    func jobLog(owner: String, repo: String, jobID: String, limit: Int) async throws -> String {
+        let expected = generation
+        let path = try Self.repoPath(owner: owner, repo: repo)
+            + "/actions/jobs/" + Self.encodePath(jobID) + "/logs"
+        var response = try await boundedRequest(path, accept: "application/vnd.github+json",
+                                                limit: limit, keepingTail: true)
+        if (300..<400).contains(response.http.statusCode) {
+            guard let raw = response.http.value(forHTTPHeaderField: "Location"),
+                  let location = GitHubLogURL.signed(raw) else {
+                throw GitHubError.invalidResponse
+            }
+            var request = URLRequest(url: location)
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+            response = try await networkSession.forgeBoundedResponse(
+                for: request, limit: limit, keepingTail: true, redirects: GitHubHTTPSOnlyRedirectPolicy.shared)
+            try checkGeneration(expected)
+        }
+        try Self.ensureOK(response.http, data: response.data, path: path)
+        return response.logText
     }
 
     /// Branch names carry `/` and `#`; neither may read as URL syntax inside a

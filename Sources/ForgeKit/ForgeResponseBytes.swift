@@ -80,11 +80,53 @@ extension URLSession {
     }
 }
 
-/// The part of a response read before reaching its byte limit.
+/// A circular buffer. Only the final read puts the bytes back in order.
+struct ForgeLogTail {
+    let limit: Int
+    private var storage = Data()
+    private var start = 0
+    private(set) var truncated = false
+
+    init(limit: Int) { self.limit = max(0, limit) }
+
+    var count: Int { storage.count }
+
+    var data: Data {
+        guard start > 0 else { return storage }
+        return storage[start...] + storage[..<start]
+    }
+
+    mutating func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        if chunk.count >= limit {
+            truncated = truncated || !storage.isEmpty || chunk.count > limit
+            storage = chunk.subdata(in: (chunk.endIndex - limit)..<chunk.endIndex)
+            start = 0
+            return
+        }
+        let available = min(limit - count, chunk.count)
+        storage.append(contentsOf: chunk.prefix(available))
+        let overflow = chunk.dropFirst(available)
+        guard !overflow.isEmpty else { return }
+        truncated = true
+        let first = min(limit - start, overflow.count)
+        storage.replaceSubrange(start..<(start + first), with: overflow.prefix(first))
+        storage.replaceSubrange(0..<(overflow.count - first), with: overflow.dropFirst(first))
+        start = (start + overflow.count) % limit
+    }
+}
+
+/// The retained portion of a response body.
 struct ForgeBoundedResponse: Sendable {
     let data: Data
     let http: HTTPURLResponse
     let isTruncated: Bool
+
+    var logText: String {
+        guard isTruncated else { return String(decoding: data, as: UTF8.self) }
+        let tail = data.drop { ($0 & 0xC0) == 0x80 }
+        return ForgeLogTrim.trimmedPrefix + String(decoding: tail, as: UTF8.self)
+    }
 
     var size: Int? {
         isTruncated ? Self.contentLength(http) : data.count
@@ -100,12 +142,12 @@ struct ForgeBoundedResponse: Sendable {
 }
 
 extension URLSession {
-    /// Retains at most the requested prefix and cancels as soon as it can tell
-    /// there is more. A data delegate streams on Linux as well as on Apple platforms.
-    func forgeBoundedResponse(for request: URLRequest, limit: Int,
+    /// Prefix reads cancel early. Log reads keep a rolling tail until EOF.
+    func forgeBoundedResponse(for request: URLRequest, limit: Int, keepingTail: Bool = false,
                               redirects: any URLSessionTaskDelegate) async throws -> ForgeBoundedResponse {
         let (stream, continuation) = AsyncThrowingStream<ForgeBoundedResponse, Error>.makeStream()
-        let reader = ForgeBoundedReader(limit: limit, redirects: redirects, continuation: continuation)
+        let reader = ForgeBoundedReader(limit: limit, keepingTail: keepingTail, redirects: redirects,
+                                        continuation: continuation)
         let configuration = self.configuration
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -131,11 +173,13 @@ private final class ForgeBoundedReader: NSObject, URLSessionDataDelegate, @unche
     private let redirects: any URLSessionTaskDelegate
     private let continuation: AsyncThrowingStream<ForgeBoundedResponse, Error>.Continuation
     private var data = Data()
+    private var tail: ForgeLogTail?
     private var finished = false
 
-    init(limit: Int, redirects: any URLSessionTaskDelegate,
+    init(limit: Int, keepingTail: Bool, redirects: any URLSessionTaskDelegate,
          continuation: AsyncThrowingStream<ForgeBoundedResponse, Error>.Continuation) {
         self.limit = limit
+        if keepingTail { tail = ForgeLogTail(limit: limit) }
         self.redirects = redirects
         self.continuation = continuation
     }
@@ -155,6 +199,10 @@ private final class ForgeBoundedReader: NSObject, URLSessionDataDelegate, @unche
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
         guard !finished, let http = dataTask.response as? HTTPURLResponse else { return }
+        if tail != nil, (200..<300).contains(http.statusCode) {
+            tail?.append(chunk)
+            return
+        }
         let bodyLimit = (200..<300).contains(http.statusCode) ? limit : 8 * 1024
         let remaining = bodyLimit - data.count
         data.append(contentsOf: chunk.prefix(remaining))
@@ -178,7 +226,11 @@ private final class ForgeBoundedReader: NSObject, URLSessionDataDelegate, @unche
 
     private func finish(_ http: HTTPURLResponse, truncated: Bool) {
         finished = true
-        continuation.yield(ForgeBoundedResponse(data: data, http: http, isTruncated: truncated))
+        if let tail, (200..<300).contains(http.statusCode) {
+            continuation.yield(ForgeBoundedResponse(data: tail.data, http: http, isTruncated: tail.truncated))
+        } else {
+            continuation.yield(ForgeBoundedResponse(data: data, http: http, isTruncated: truncated))
+        }
         continuation.finish()
     }
 }

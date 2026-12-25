@@ -8,6 +8,7 @@ extension GitboyClient {
     }
 
     public func file(in repo: ForgeRepo, ref: String?, path: String, maxBytes: Int) async throws -> ForgeFileContent {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         guard maxBytes > 0, !path.isEmpty else {
             throw ForgeError.validation("A file path and a positive byte limit are required.")
         }
@@ -19,6 +20,7 @@ extension GitboyClient {
     }
 
     public func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent? {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let cap = ForgeFileContent.defaultMaxBytes
         let response: ForgeBoundedResponse
         do {
@@ -102,6 +104,7 @@ extension GitboyClient {
 
     private func codeJSON<T: Decodable>(_ type: T.Type, in repo: ForgeRepo, route: String,
                                         query: [URLQueryItem] = []) async throws -> T {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         let (data, _) = try await transport.send(Self.repoPath(repo) + "/" + route,
                                                 query: query, bearer: authorization())
         return try decodeCode(type, from: data)

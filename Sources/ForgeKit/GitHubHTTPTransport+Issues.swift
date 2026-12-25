@@ -106,10 +106,12 @@ extension GitHubHTTPTransport: GitHubIssueTriageTransport {
     }
 
     public func listLabels(owner: String, repo: String) async throws -> [ForgeLabel] {
+        let expected = generation
         var next: String? = try Self.repoPath(owner: owner, repo: repo) + "/labels?per_page=100"
         var visited: Set<String> = []
         var labels: [ForgeLabel] = []
         while let path = next {
+            try checkGeneration(expected)
             guard visited.insert(path).inserted else { throw GitHubError.invalidResponse }
             let (data, http) = try await request(path)
             try Self.ensureOK(http, data: data, path: path)
@@ -128,16 +130,19 @@ extension GitHubHTTPTransport: GitHubIssueTriageTransport {
 
     public func removeIssueReaction(owner: String, repo: String, number: Int,
                                     content: ForgeReaction) async throws {
+        let expected = generation
         let viewer = try await currentUser()
         let base = try Self.repoPath(owner: owner, repo: repo) + "/issues/\(number)/reactions"
         var next: String? = base + "?per_page=100&content=\(Self.queryValue(content.rawValue))"
         var visited: Set<String> = []
         while let path = next {
+            try checkGeneration(expected)
             guard visited.insert(path).inserted else { throw GitHubError.invalidResponse }
             let (data, http) = try await request(path)
             try Self.ensureOK(http, data: data, path: path)
             let reactions = try JSONDecoder().decode([GitHubIssueReactionDTO].self, from: data)
             if let reaction = reactions.first(where: { $0.content == content.rawValue && $0.user?.login == viewer.login }) {
+                try checkGeneration(expected)
                 let target = base + "/\(reaction.id)"
                 let (data, response) = try await request(target, method: "DELETE")
                 try Self.ensureOK(response, data: data, method: "DELETE", path: target)

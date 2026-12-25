@@ -89,6 +89,7 @@ extension GitboyClient {
     /// names no workflow, so that entry is always offered; a repository with
     /// nothing to run answers the start with the reason.
     public func workflows(in repo: ForgeRepo, ref: String?) async throws -> [ForgeWorkflow] {
+        guard repo.host == host else { throw ForgeError.invalidHost }
         var query: [URLQueryItem] = []
         if let ref, !ref.isEmpty {
             query.append(URLQueryItem(name: "ref", value: ref))
@@ -108,6 +109,7 @@ extension GitboyClient {
     /// takes the same pairs as `variables`.
     public func start(_ workflow: ForgeWorkflow, ref: String,
                       inputs: [String: String]) async throws -> ForgeRun? {
+        guard workflow.repo.host == host else { throw ForgeError.invalidHost }
         var payload: [String: Any] = ["ref": ref]
         if workflow.workflowID.isEmpty {
             if !inputs.isEmpty { payload["variables"] = inputs }
@@ -131,6 +133,9 @@ extension GitboyClient {
 extension GitboyClient {
     public func enableAutoMerge(_ pull: ForgePullRequest, method: ForgeMergeMethod,
                                 expectedHeadSHA: String) async throws {
+        guard !expectedHeadSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ForgeError.validation("Reload the pull request to confirm its head commit.")
+        }
         // Refused here rather than as the server's "Validation failed".
         guard method != .rebase else {
             throw ForgeError.validation("gitboy can queue a merge or a squash, not a rebase.")
@@ -158,6 +163,7 @@ extension GitboyClient {
     /// it comes back worded for the screen, as it does for a review.
     private func pullAction(_ pull: ForgePullRequest, _ action: String, method: String,
                             payload: [String: Any]?) async throws {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
         let body = try payload.map { try JSONSerialization.data(withJSONObject: $0) }
         let (data, http) = try await transport.send(
