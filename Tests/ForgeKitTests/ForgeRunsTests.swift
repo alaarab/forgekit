@@ -358,6 +358,36 @@ extension ForgeRunsTests {
         XCTAssertTrue(try XCTUnwrap(ForgeHeaderRecorder.requests.last).url.hasSuffix("?offset=3"))
     }
 
+    func testChangingTokensEndsTheActiveLogAndChangesItsSource() async throws {
+        let client = makeGitboy()
+        let job = makeJob(run: makeRun())
+        let source = ForgeLogSource(forge: client, job: job)
+        XCTAssertNotEqual(source, ForgeLogSource(forge: makeGitboy(), job: job))
+        StubURLProtocol.stub("/log/stream", status: 200, headers: ["Content-Type": "text/event-stream"],
+                             body: ": connected\n\n", completes: false)
+        let stream = client.liveLog(of: job)
+        let ended = expectation(description: "Log ends on account change")
+        let consumer = Task {
+            do {
+                for try await _ in stream { XCTFail("Unexpected output") }
+            } catch {
+                XCTAssertEqual(error as? ForgeError, .notSignedIn)
+                ended.fulfill()
+            }
+        }
+        defer { consumer.cancel() }
+        for _ in 0..<200 {
+            if !StubURLProtocol.requests.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 1, "Timed out starting the stream")
+        await client.setToken("test-token")
+        XCTAssertEqual(source, ForgeLogSource(forge: client, job: job))
+        await client.setToken("replacement")
+        XCTAssertNotEqual(source, ForgeLogSource(forge: client, job: job))
+        await fulfillment(of: [ended], timeout: 2)
+    }
+
     func testGitboyLiveLogStreamsFromTheRepoScopedPath() async throws {
         // The body ends right after `done`, with no trailing blank line: the
         // reader's flush still has to finish the stream.
@@ -386,6 +416,26 @@ extension ForgeRunsTests {
         XCTAssertEqual(request.authorization, "Bearer gb-secret")
         XCTAssertEqual(request.url,
                        "https://gitboy.example.com/api/v1/repos/octo/app/jobs/j-build-2/log/stream")
+    }
+
+    func testStreamingTailNeverRetainsMoreThanTheLimit() {
+        var tail = ForgeLogTail(limit: 7)
+        var bytes = Data()
+        for chunk in ["ab", "cdefg", "h", "ij", "klmnop", "a much longer chunk", "éééé"] {
+            let data = Data(chunk.utf8)
+            bytes.append(data)
+            tail.append(data)
+            XCTAssertLessThanOrEqual(tail.count, 7)
+            XCTAssertEqual(tail.data, bytes.suffix(7))
+            XCTAssertEqual(tail.truncated, bytes.count > 7)
+        }
+    }
+
+    func testLogDownloadKeepsACompleteUTF8Tail() async throws {
+        let end = String(repeating: "a", count: 512 * 1024 - 1)
+        StubURLProtocol.stub("jobs/j-build-2/log", status: 200, body: "starté" + end)
+        let text = try await makeGitboy().log(of: makeJob(run: makeRun()))
+        XCTAssertEqual(text, ForgeLogTrim.trimmedPrefix + end)
     }
 
     func testLogTrimKeepsTheTailAndMarksTheCut() {

@@ -325,13 +325,14 @@ extension GitboyClient {
             accept: "text/plain", bearer: bearer)
         // The same origin pinning as `send`: a log is never fetched from a host
         // the bearer token was not issued for.
-        let (data, response) = try await transport.session.data(
-            for: request, delegate: GitboyRedirectPolicy(host: host))
-        guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
+        let response = try await transport.session.forgeBoundedResponse(
+            for: request, limit: ForgeLogTrim.defaultLimit, keepingTail: true,
+            redirects: GitboyRedirectPolicy(host: host))
+        let http = response.http
         guard (200..<300).contains(http.statusCode) else {
-            throw GitboyTransport.error(status: http.statusCode, headers: http, data: data)
+            throw GitboyTransport.error(status: http.statusCode, headers: http, data: response.data)
         }
-        return ForgeLogTrim.lastBytes(String(decoding: data, as: UTF8.self))
+        return response.logText
     }
 
     /// Follows pipeline events until the run finishes.

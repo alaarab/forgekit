@@ -18,28 +18,48 @@ public struct ForgeLogView: View {
 /// A job log that appends chunks while the view is visible and follows the
 /// tail whenever the viewer is already at the bottom.
 public struct ForgeLiveLogView: View {
-    @StateObject private var log = LiveLog()
-    @State private var nearTail = true
-
-    private let jobID: String?
+    private let source: ForgeLogSource?
+    private let maxBytes: Int
     private let events: @Sendable () -> AsyncThrowingStream<ForgeLogEvent, Error>
 
     public init(forge: any Forge, job: ForgeJob) {
-        jobID = job.id
+        self.init(forge: forge, job: job, maxBytes: ForgeLogTrim.defaultLimit)
+    }
+
+    public init(forge: any Forge, job: ForgeJob, maxBytes: Int) {
+        self.maxBytes = maxBytes
+        source = ForgeLogSource(forge: forge, job: job)
         events = { forge.liveLog(of: job) }
     }
 
     /// Opens a fresh stream each time the view starts collecting events.
     public init(events: @escaping @Sendable () -> AsyncThrowingStream<ForgeLogEvent, Error>) {
-        jobID = nil
+        self.init(maxBytes: ForgeLogTrim.defaultLimit, events: events)
+    }
+
+    public init(maxBytes: Int, events: @escaping @Sendable () -> AsyncThrowingStream<ForgeLogEvent, Error>) {
+        self.maxBytes = maxBytes
+        source = nil
         self.events = events
     }
 
     public var body: some View {
+        LiveLogCollection(events: events, maxBytes: maxBytes)
+            .id(maxBytes)
+            .id(source)
+    }
+}
+
+private struct LiveLogCollection: View {
+    let events: @Sendable () -> AsyncThrowingStream<ForgeLogEvent, Error>
+    let maxBytes: Int
+    @StateObject private var log = LiveLog()
+    @State private var nearTail = true
+
+    var body: some View {
         VStack(spacing: 0) {
             ForgeLogContent(count: log.count, groups: log.groups, runs: log.runs,
-                            tailRequest: log.tailRequest, onNearTailChanged: { nearTail = $0 })
-                .id(jobID)
+                            trims: log.trims, tailRequest: log.tailRequest, onNearTailChanged: { nearTail = $0 })
             if let error = log.error {
                 Text(verbatim: error)
                     .font(.footnote)
@@ -47,7 +67,7 @@ public struct ForgeLiveLogView: View {
                     .padding(8)
             }
         }
-        .task(id: jobID) {
+        .task {
             await collect()
         }
     }
@@ -60,12 +80,15 @@ public struct ForgeLiveLogView: View {
             for try await event in events() {
                 try Task.checkCancellation()
                 switch event {
-                case .text(let chunk): log.append(chunk, following: nearTail)
+                case .text(let chunk): log.append(chunk, following: nearTail, maxBytes: maxBytes)
                 case .finished: return
                 }
             }
         } catch {
-            if !Task.isCancelled { log.error = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            // The previous account's output must not stay on screen.
+            if error as? ForgeError == .notSignedIn { log.reset() }
+            log.error = error.localizedDescription
         }
     }
 }
@@ -74,6 +97,7 @@ private final class LiveLog: ObservableObject {
     private var lines = ForgeLogLines()
     @Published var error: String?
     private(set) var tailRequest = 0
+    private(set) var trims = 0
 
     var count: Int { lines.count }
     var groups: [ForgeLogLines.Section] { lines.groups }
@@ -87,14 +111,15 @@ private final class LiveLog: ObservableObject {
     func reset() {
         tailRequest += 1
         lines = ForgeLogLines()
+        trims = 0
         error = nil
     }
 
-    func append(_ chunk: String, following: Bool) {
+    func append(_ chunk: String, following: Bool, maxBytes: Int) {
         guard !chunk.isEmpty else { return }
         objectWillChange.send()
         if following || lines.count == 0 { tailRequest += 1 }
-        lines.append(chunk)
+        if lines.append(chunk, retainingLastBytes: maxBytes) { trims += 1 }
     }
 }
 
@@ -102,6 +127,7 @@ private struct ForgeLogContent: View {
     let count: Int
     let groups: [ForgeLogLines.Section]
     let runs: (Int) -> [ForgeANSIParser.Run]
+    var trims = 0
     var tailRequest: Int?
     var onNearTailChanged: ((Bool) -> Void)?
 
@@ -119,6 +145,11 @@ private struct ForgeLogContent: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if trims > 0 {
+                            Text("… earlier output trimmed")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(visible, id: \.self) { line in
                             if let group = headers[line] {
                                 groupHeader(group)
@@ -144,6 +175,7 @@ private struct ForgeLogContent: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .coordinateSpace(name: Anchor.viewport)
+                .onChange(of: trims) { _ in collapsed.removeAll() }
                 .onChange(of: tailRequest) { _ in
                     scroll.scrollTo(Anchor.bottom, anchor: .bottom)
                 }

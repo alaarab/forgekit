@@ -59,6 +59,28 @@ public struct ForgeLogLines: Sendable {
         return ForgeANSIParser.parse(String(self[line]), startingWith: initial)
     }
 
+    /// Bounds live output, including a single very long unterminated line.
+    /// On overflow, leave space for more chunks before rebuilding the index.
+    @discardableResult
+    public mutating func append(_ chunk: String, retainingLastBytes limit: Int) -> Bool {
+        let limit = max(0, limit)
+        let incoming = chunk.utf8.count
+        if incoming <= limit, byteCount <= limit - incoming {
+            append(chunk)
+            return false
+        }
+        let keep = limit >= 4096 ? max(incoming, limit - limit / 8) : limit
+        if incoming >= limit {
+            let suffix = chunk.utf8.suffix(limit).drop { ($0 & 0xC0) == 0x80 }
+            self = ForgeLogLines(String(decoding: suffix, as: UTF8.self))
+        } else {
+            let suffix = text.utf8.suffix(keep - incoming).drop { ($0 & 0xC0) == 0x80 }
+            self = ForgeLogLines(String(decoding: suffix, as: UTF8.self))
+            append(chunk)
+        }
+        return true
+    }
+
     /// Indexes only new bytes. A partial line keeps its index across chunks.
     public mutating func append(_ chunk: String) {
         guard !chunk.isEmpty else { return }

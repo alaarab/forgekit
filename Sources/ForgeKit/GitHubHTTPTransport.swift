@@ -132,10 +132,11 @@ public actor GitHubHTTPTransport: GitHubTransport {
         return (data, http)
     }
 
-    func boundedRequest(_ path: String, accept: String, limit: Int) async throws -> ForgeBoundedResponse {
+    func boundedRequest(_ path: String, accept: String, limit: Int,
+                        keepingTail: Bool = false) async throws -> ForgeBoundedResponse {
         let expected = generation
         let request = try makeRequest(path, method: "GET", accept: accept, etagKey: nil, body: nil)
-        let response = try await session.forgeBoundedResponse(for: request, limit: limit,
+        let response = try await session.forgeBoundedResponse(for: request, limit: limit, keepingTail: keepingTail,
                                                               redirects: GitHubRedirectPolicy.shared)
         try checkGeneration(expected)
         try Self.checkRateLimit(response.http, data: response.data)

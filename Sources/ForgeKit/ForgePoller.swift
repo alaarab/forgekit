@@ -46,9 +46,15 @@ final class ForgeWatchers: @unchecked Sendable {
     // change also ends a worker that has not reached its first request yet.
     private let lock = NSLock()
     private var active: [UUID: @Sendable () -> Void] = [:]
+    private var currentSession = UUID()
+
+    /// Changes with the signed-in account, so a view can drop the old
+    /// account's output. It says nothing about the credential itself.
+    var session: UUID { lock.withLock { currentSession } }
 
     func signOut() {
         let watches = lock.withLock {
+            currentSession = UUID()
             defer { active.removeAll() }
             return active
         }

@@ -216,7 +216,9 @@ surrounding SwiftUI `openURL` action.
 
 Use `ForgeLiveLogView(forge:job:)` to consume `Forge.liveLog(of:)`.
 The view follows incoming output while you're at the bottom and offers a
-jump back when you scroll up. Both log views show ANSI styles and support
+jump back when you scroll up. It retains up to 512 KiB by default and drops
+older output in batches. Pass `maxBytes` to set a different limit.
+Both log views show ANSI styles and support
 collapsible groups.
 
 The two macOS apps in `Examples/ForgeUIDemo` show the same diff and log with

@@ -188,6 +188,12 @@ extension GitHubForge {
 
     public func log(of job: ForgeJob) async throws -> String {
         guard job.run.repo.host == host else { throw ForgeError.invalidHost }
+        if let transport = base as? GitHubHTTPTransport {
+            return try await github {
+                try await transport.jobLog(owner: job.run.repo.owner, repo: job.run.repo.name,
+                                           jobID: job.jobID, limit: ForgeLogTrim.defaultLimit)
+            }
+        }
         let text = try await client.jobLog(owner: job.run.repo.owner, repo: job.run.repo.name,
                                            jobID: job.jobID)
         return ForgeLogTrim.lastBytes(text)

@@ -193,6 +193,22 @@ final class ForgeUITests: XCTestCase {
         XCTAssertEqual(fallback.map(\.kind), [.plain])
     }
 
+    func testLiveLogEvictionRebuildsLineAndGroupIndexesWithinTheByteLimit() {
+        var lines = ForgeLogLines("::group::Old\nstale\n")
+        XCTAssertTrue(lines.append("éééé\nok\n", retainingLastBytes: 7))
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines[0], "é")
+        XCTAssertEqual(lines[1], "ok")
+        XCTAssertTrue(lines.groups.isEmpty)
+        for _ in 0..<1_000 {
+            lines.append("aa\n", retainingLastBytes: 12)
+            XCTAssertLessThanOrEqual(lines.count, 5)
+        }
+        XCTAssertEqual(lines[lines.count - 1], "aa")
+        XCTAssertTrue(lines.append("discard", retainingLastBytes: 0))
+        XCTAssertEqual(lines.count, 0)
+    }
+
     func testLargeLogSupportsRandomAccessAndIncrementalChunks() {
         let line = String(repeating: "0123456789", count: 50)
         var log = ForgeLogLines(String(repeating: line + "\n", count: 100_000))
