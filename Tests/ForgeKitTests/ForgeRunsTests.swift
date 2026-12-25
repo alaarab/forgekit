@@ -332,6 +332,32 @@ extension ForgeRunsTests {
         XCTAssertTrue(try parser.finish() == nil, "nothing is left to flush after the event is taken")
     }
 
+    func testGitboyRetriesPartialFinalLogFrameFromTheLastCompleteOffset() async throws {
+        ForgeHeaderRecorder.reset(status: 200, body: """
+        event: log
+        id: 3
+        data: {"offset":0,"text":"abc"}
+
+        event: log
+        id: 6
+        data: {"offset":3,"text":"d
+        """)
+        ForgeHeaderRecorder.queue(status: 200, body: """
+        event: log
+        id: 6
+        data: {"offset":3,"text":"def"}
+
+        event: done
+        data: {"status":"success"}
+        """)
+        let client = GitboyClient(host: .testGitboy, token: "test-token", session: ForgeHeaderRecorder.session())
+        var events: [ForgeLogEvent] = []
+        for try await event in client.liveLog(of: makeJob(run: makeRun())) { events.append(event) }
+        XCTAssertEqual(events, [.text("abc"), .text("def"), .finished(.success)])
+        XCTAssertEqual(ForgeHeaderRecorder.requests.count, 2)
+        XCTAssertTrue(try XCTUnwrap(ForgeHeaderRecorder.requests.last).url.hasSuffix("?offset=3"))
+    }
+
     func testGitboyLiveLogStreamsFromTheRepoScopedPath() async throws {
         // The body ends right after `done`, with no trailing blank line: the
         // reader's flush still has to finish the stream.

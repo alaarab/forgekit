@@ -451,9 +451,13 @@ extension GitboyClient {
         }
         // A server that closes right after `done` without the dispatching blank
         // line still ends this stream as finished, not as a dropped socket.
-        if let event = try parser.finish(),
-           try forward(event, into: continuation, lastNext: &lastNext) {
-            return true
+        if let event = try parser.finish() {
+            // Only an undispatched event at EOF can be a partial JSON frame.
+            // Reconnect at the last complete chunk without advancing its offset.
+            guard (try? JSONSerialization.jsonObject(with: Data(event.data.utf8))) != nil else {
+                return false
+            }
+            return try forward(event, into: continuation, lastNext: &lastNext)
         }
         return false
     }
