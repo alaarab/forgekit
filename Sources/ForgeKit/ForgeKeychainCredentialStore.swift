@@ -110,6 +110,16 @@ private struct KeychainCredentialItems: CredentialItems {
     let accessGroup: String?
     let keychain: any CredentialKeychain
 
+    // Replace the secret and its priority atomically. If deletion fails or the
+    // process stops here, neither reads nor listings can reimport this item.
+    private static let retired = Data("retired".utf8)
+
+    func retire(_ key: String) {
+        let attributes = [kSecValueData as String: Self.retired, kSecAttrGeneric as String: Self.retired]
+        let status = keychain.update(itemQuery(key), attributes: attributes)
+        if status != errSecItemNotFound { try? delete(key) }
+    }
+
     func list(legacy: Bool) throws -> [CredentialItem] {
         var query = baseQuery(legacy: legacy)
         query[kSecMatchLimit as String] = kSecMatchLimitAll
@@ -119,11 +129,14 @@ private struct KeychainCredentialItems: CredentialItems {
         guard status == errSecSuccess else {
             throw CredentialKeychainFailure(status: status, readResult: Self.readResult(for: status))
         }
-        let rows = result as? [[String: Any]] ?? (result as? [String: Any]).map { [$0] } ?? []
+        guard let rows = result as? [[String: Any]] ?? (result as? [String: Any]).map({ [$0] }) else {
+            throw ForgeError.invalidResponse
+        }
         return rows.compactMap { attributes in
             guard let key = attributes[kSecAttrAccount as String] as? String,
                   key.contains("|") != legacy else { return nil }
             let data = attributes[kSecAttrGeneric as String] as? Data
+            guard data != Self.retired else { return nil }
             let priority = data.flatMap { String(data: $0, encoding: .utf8) }.flatMap { UInt64($0) } ?? 0
             return CredentialItem(key: key, priority: priority)
         }
@@ -135,8 +148,9 @@ private struct KeychainCredentialItems: CredentialItems {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         let (status, result) = keychain.copyMatching(query)
         guard status == errSecSuccess else { return Self.readResult(for: status) }
-        guard let data = result as? Data,
-              let credential = try? JSONDecoder().decode(ForgeCredential.self, from: data) else { return .invalidData }
+        guard let data = result as? Data else { return .invalidData }
+        if data == Self.retired { return .missing }
+        guard let credential = try? JSONDecoder().decode(ForgeCredential.self, from: data) else { return .invalidData }
         return .found(credential)
     }
 
@@ -219,19 +233,26 @@ private struct MigratingKeychainItems: CredentialItems {
     let accessibility: ForgeKeychainAccessibility
 
     func list(legacy: Bool) throws -> [CredentialItem] {
-        let privateItems = (try? source.list(legacy: legacy)) ?? []
-        do {
-            let sharedItems = try destination.list(legacy: legacy)
-            let sharedKeys = Set(sharedItems.map(\.key))
-            return sharedItems + privateItems.filter { !sharedKeys.contains($0.key) }
-        } catch {
-            guard !privateItems.isEmpty else { throw error }
-            return privateItems
+        // A partial view can select the wrong default for deletion or save.
+        let sharedItems = try destination.list(legacy: legacy)
+        let privateItems = try source.list(legacy: legacy)
+        let sharedKeys = Set(sharedItems.map(\.key))
+        return sharedItems + privateItems.filter { !sharedKeys.contains($0.key) }
+    }
+
+    @discardableResult
+    private func readShared(_ key: String) -> ForgeCredentialStore.ReadResult {
+        let shared = destination.read(key)
+        if case .found(let saved) = shared,
+           let account = CredentialItem(key: key, priority: 0).account,
+           saved.host == account.host, saved.user == nil || ForgeAccountID(saved) == account {
+            source.retire(key)
         }
+        return shared
     }
 
     func read(_ key: String) -> ForgeCredentialStore.ReadResult {
-        let shared = destination.read(key)
+        let shared = readShared(key)
         if case .found = shared { return shared }
 
         let original = source.read(key)
@@ -247,10 +268,9 @@ private struct MigratingKeychainItems: CredentialItems {
 
         do {
             _ = try destination.add(item, credential: credential, accessibility: accessibility)
-            let written = destination.read(key)
+            let written = readShared(key)
             guard case .found(let saved) = written, saved.host == account.host,
                   saved.user == nil || ForgeAccountID(saved) == account else { return original }
-            try? source.delete(key)
             return written
         } catch {
             return original
@@ -259,18 +279,58 @@ private struct MigratingKeychainItems: CredentialItems {
 
     func add(_ item: CredentialItem, credential: ForgeCredential,
              accessibility: ForgeKeychainAccessibility) throws -> Bool {
-        try destination.add(item, credential: credential, accessibility: accessibility)
+        let added = try destination.add(item, credential: credential, accessibility: accessibility)
+        if added { readShared(item.key) }
+        return added
     }
 
     func update(_ item: CredentialItem, credential: ForgeCredential?,
                 accessibility: ForgeKeychainAccessibility) throws -> Bool {
         if credential == nil { _ = read(item.key) }
-        return try destination.update(item, credential: credential, accessibility: accessibility)
+        let updated = try destination.update(item, credential: credential, accessibility: accessibility)
+        if updated, credential != nil { readShared(item.key) }
+        return updated
+    }
+
+    func finishMigration(of account: ForgeAccountID) throws {
+        // A host key can name different accounts in the two groups. Retire
+        // only copies of the verified account, even after an interrupted move.
+        for store in [source, destination] {
+            if case .found(let old) = store.read(account.host.id), ForgeAccountID(old) == account {
+                store.retire(account.host.id)
+            }
+        }
     }
 
     func delete(_ key: String) throws {
-        try source.delete(key)
-        try destination.delete(key)
+        guard !key.contains("|") else {
+            try source.delete(key)
+            try destination.delete(key)
+            return
+        }
+
+        // A legacy read prefers the shared credential, then the private one.
+        // Never clear an unrelated or inaccessible item hidden by that read.
+        let shared = destination.read(key)
+        let original = source.read(key)
+        for result in [shared, original] {
+            switch result {
+            case .locked, .unavailable:
+                throw ForgeError.validation("The older credential could not be read.")
+            case .missing, .found, .invalidData: break
+            }
+        }
+        if case .found(let saved) = shared {
+            if case .found(let old) = original, ForgeAccountID(old) == ForgeAccountID(saved) {
+                try source.delete(key)
+            }
+            try destination.delete(key)
+        } else if case .found = original {
+            try source.delete(key)
+        } else {
+            if original == .invalidData { try source.delete(key) }
+            if shared == .invalidData { try destination.delete(key) }
+        }
     }
 }
 #endif
