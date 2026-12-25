@@ -47,10 +47,11 @@ extension GitHubHTTPTransport: GitHubPullAutomationTransport {
             """, variables: ["id": pullNodeID])
             return
         }
-        var variables = ["id": pullNodeID, "method": method.rawValue.uppercased()]
-        if let expectedHeadSHA, !expectedHeadSHA.isEmpty {
-            variables["oid"] = expectedHeadSHA
+        guard let expectedHeadSHA,
+              !expectedHeadSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw GitHubError.invalidResponse
         }
+        let variables = ["id": pullNodeID, "method": method.rawValue.uppercased(), "oid": expectedHeadSHA]
         try await graphQL("""
         mutation($id: ID!, $method: PullRequestMergeMethod!, $oid: GitObjectID) {
           enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $oid}) {

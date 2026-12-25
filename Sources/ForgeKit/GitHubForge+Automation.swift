@@ -66,6 +66,9 @@ extension GitHubForge {
     public func enableAutoMerge(_ pull: ForgePullRequest, method: ForgeMergeMethod,
                                 expectedHeadSHA: String) async throws {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
+        guard !expectedHeadSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ForgeError.validation("Reload the pull request to confirm its head commit.")
+        }
         let transport = try automationTransport()
         try await github {
             let id = try await nodeID(of: pull)

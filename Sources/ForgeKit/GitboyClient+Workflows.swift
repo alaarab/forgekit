@@ -133,6 +133,9 @@ extension GitboyClient {
 extension GitboyClient {
     public func enableAutoMerge(_ pull: ForgePullRequest, method: ForgeMergeMethod,
                                 expectedHeadSHA: String) async throws {
+        guard !expectedHeadSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ForgeError.validation("Reload the pull request to confirm its head commit.")
+        }
         // Refused here rather than as the server's "Validation failed".
         guard method != .rebase else {
             throw ForgeError.validation("gitboy can queue a merge or a squash, not a rebase.")

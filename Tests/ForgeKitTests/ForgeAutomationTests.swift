@@ -340,6 +340,24 @@ extension ForgeAutomationTests {
         XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
     }
 
+    func testAutoMergeNeedsAHeadBeforeLookupOrMutation() async throws {
+        let clients: [any Forge] = [makeGitHub(), makeGitboy()]
+        for forge in clients {
+            let error = await forgeError {
+                try await forge.enableAutoMerge(self.pull(forge.host), method: .merge, expectedHeadSHA: "")
+            }
+            guard case .validation? = error else { return XCTFail("Expected an empty head to be refused") }
+        }
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "test")
+        for sha in [nil, "", "  "] as [String?] {
+            do {
+                try await transport.setPullAutoMerge(pullNodeID: "id", method: .merge, expectedHeadSHA: sha)
+                XCTFail("Expected a missing head to be refused")
+            } catch GitHubError.invalidResponse {}
+        }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
     func testGitHubQueuesAMergeThroughGraphQLWithThePullRequestsNodeID() async throws {
         stubGitHubPull()
         StubURLProtocol.stub("api.github.com/graphql", status: 200,
