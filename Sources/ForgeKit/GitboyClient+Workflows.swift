@@ -170,11 +170,10 @@ extension GitboyClient {
             "\(Self.repoPath(pull.repo))/pulls/\(pull.number)/\(action)",
             method: method, body: body, bearer: bearer, validate: false)
         if (200..<300).contains(http.statusCode) { return }
-        let error = GitboyTransport.error(status: http.statusCode, headers: http, data: data)
-        if case .conflict(let message) = error,
-           message.lowercased().hasPrefix("pull request head changed") {
+        let failure = GitboyFailure(data)
+        if http.statusCode == 409, failure.headChanged {
             throw ForgeError.conflict("The branch moved. Reload and try again.")
         }
-        throw error
+        throw failure.error(status: http.statusCode, headers: http)
     }
 }

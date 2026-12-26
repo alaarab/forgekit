@@ -6,6 +6,13 @@
   "response": {
     "status": 429,
     "body": {
+      "code": "agent_session_limit",
+      "error": "You already have 3 active agent sessions"
+    }
+  },
+  "legacy": {
+    "status": 429,
+    "body": {
       "error": "You already have 3 active agent sessions"
     }
   },
@@ -14,9 +21,10 @@
     "message": "You already have 3 active agent sessions"
   },
   "required": [
+    "$.code",
     "$.error"
   ],
   "match": [
-    "$.error"
+    "$.code"
   ]
 }

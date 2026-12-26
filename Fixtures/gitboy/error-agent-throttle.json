@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/issues/12/agent-sessions"
+  },
+  "response": {
+    "status": 429,
+    "body": {
+      "error": "Too many requests",
+      "code": "rate_limited"
+    }
+  },
+  "expected": {
+    "kind": "rateLimited"
+  },
+  "required": [
+    "$.code",
+    "$.error"
+  ],
+  "match": [
+    "$.code"
+  ]
+}

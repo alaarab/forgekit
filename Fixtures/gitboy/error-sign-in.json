@@ -6,6 +6,13 @@
   "response": {
     "status": 401,
     "body": {
+      "code": "unauthenticated",
+      "error": "Sign in required"
+    }
+  },
+  "legacy": {
+    "status": 401,
+    "body": {
       "error": "Sign in required"
     }
   },
@@ -14,10 +21,11 @@
     "message": "Sign in required"
   },
   "required": [
+    "$.code",
     "$.error"
   ],
-  "live": false,
   "match": [
-    "$.error"
-  ]
+    "$.code"
+  ],
+  "live": false
 }

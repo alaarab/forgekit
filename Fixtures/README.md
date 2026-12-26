@@ -6,7 +6,9 @@ request. The examples use synthetic data and credentials.
 - `request` contains the HTTP `method` and an origin-relative `path`, including
   the query string when it selects a particular response shape. It can contain
   a JSON `body` for an opted-in live request.
-- `response` contains the recorded HTTP `status` and JSON `body`.
+- `response` contains the recorded HTTP `status` and JSON `body`. An optional
+  `legacy` records the same request on a server without error codes. The
+  client tests replay both answers against the same expected model.
 - `expected` contains the model fields the client must produce. Swift and Kotlin
   compare the listed object fields and require arrays to match in length and
   order. Dates in model fields use ISO 8601.
@@ -17,7 +19,10 @@ request. The examples use synthetic data and credentials.
   `$[*].agent_harnesses`.
 - `nullable` optionally allows JSON null at selected required paths.
   `match` optionally requires the recorded literal value at selected required
-  paths, such as a device-flow error code or a sentence the client recognizes.
+  paths. For coded gitboy errors, match `$.code` and check the types of the
+  display fields. Device polling refusals also match `$.error`, which repeats
+  the OAuth code. Only `$.error_description` is display text in those bodies.
+  The self-test rejects changed codes and accepts changed wording.
 - `live` defaults to true for GET and false for other methods. Set it to true
   for a safe non-GET probe, or false for cases that need a separately seeded
   state or credential. Offline mode checks every fixture in the selected set.
