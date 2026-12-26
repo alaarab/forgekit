@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 
 sealed class ForgeSessionError(message: String) : IOException(message) {
     class RefreshRefused : ForgeSessionError("The server refused to renew this session. Sign in again.")
+    class SignedOut : ForgeSessionError("This account was signed out. Sign in again.")
     class Storage : ForgeSessionError("Could not update the saved session. Retry when credential storage is available.")
 }
 
@@ -28,6 +29,9 @@ internal class ForgeSession(
 ) {
     private var current = credential
     private var flight: Deferred<ForgeCredential>? = null
+    private var checkedAt: Long? = null
+    private var checkedGeneration = 0L
+    private val generation get() = (store as? AndroidKeystoreCredentialStore)?.generation ?: 0L
     private val owner = UUID.randomUUID().toString()
     private var pendingMarker: ForgeCredential? = null
     private var retryAfter: Instant? = null
@@ -59,18 +63,28 @@ internal class ForgeSession(
         timer?.cancel()
     }
 
+    private fun cacheIsFresh(): Boolean {
+        if (pendingMarker != null || current.refreshInProgress != null || current.expiresSoon()) return false
+        if (current.refreshToken == null || store == null) return true
+        val checked = checkedAt ?: return false
+        return checkedGeneration == generation && System.nanoTime() - checked < 3_000_000_000L
+    }
+
     suspend fun credential(rejected: String? = null): ForgeCredential {
         currentCoroutineContext().ensureActive()
+        val result = sharedCredential(rejected)
+        // A 401 can join an ordinary cache check. Share the ensuing forced renewal too.
+        return if (rejected == result.token && result.refreshToken != null) sharedCredential(rejected) else result
+    }
+
+    private suspend fun sharedCredential(rejected: String?): ForgeCredential {
         val shared = synchronized(this) {
             check(!closed) { "This forge client is closed." }
             flight?.takeUnless { it.isCompleted } ?: run {
                 signedOut?.let { throw it }
-                if (rejected != null && (current.token != rejected || current.refreshToken == null)) return current
-                if (rejected == null && pendingMarker == null && current.refreshInProgress == null &&
-                    !current.expiresSoon()) return current
-                // No individual caller owns a rotation. Finish storing the result even
-                // when the screen that initiated it is dismissed.
-                val task = CoroutineScope(Dispatchers.IO).async { renewIfNeeded(rejected != null) }
+                if (rejected == null && cacheIsFresh()) return current
+                // A cancelled waiter must not cancel the exchange or its save.
+                val task = CoroutineScope(Dispatchers.IO).async { renewIfNeeded(rejected) }
                 flight = task
                 task.invokeOnCompletion { synchronized(this) { if (flight === task) flight = null } }
                 task
@@ -86,16 +100,22 @@ internal class ForgeSession(
         try {
             storage.replace(expected, next)
         } catch (_: Exception) {
-            if (next != null && runCatching { storage.read(expected.account()) }.getOrNull() == next) return
+            if (next != null && read() == next) return
             throw ForgeSessionError.Storage()
         }
     }
 
-    private suspend fun read(): ForgeCredential? {
+    private suspend fun read(): ForgeCredential {
         val storage = store ?: return current
         val account = current.account()
         val saved = try { storage.read(account) } catch (_: Exception) { throw ForgeSessionError.Storage() }
-        if (saved != null && saved.account() != account) throw ForgeError.Validation("The saved account changed.")
+        if (saved == null) {
+            timer?.cancel()
+            val failure = ForgeSessionError.SignedOut()
+            signedOut = failure
+            throw failure
+        }
+        if (saved.account() != account) throw ForgeError.Validation("The saved account changed.")
         return saved
     }
 
@@ -106,80 +126,78 @@ internal class ForgeSession(
         schedule(next)
     }
 
-    private suspend fun renewIfNeeded(forced: Boolean): ForgeCredential {
+    private suspend fun renewIfNeeded(rejected: String?): ForgeCredential {
         if (current.expiresSoon() && warned.compareAndSet(false, true)) {
             current.expiresAt.instant()?.let { onExpiry?.invoke(it) }
         }
         if (http.host.kind != ForgeKind.gitboy || current.refreshToken == null) return current
         try {
-            pendingMarker?.let { marker ->
-                val saved = read()
-                if (saved != null && saved.token != marker.token) adopt(saved)
-                else {
-                    replace(marker, current)
-                    pendingMarker = null
-                }
-            }
-            if (!forced && !current.isExpired()) {
-                if (!current.expiresSoon() && current.refreshInProgress == null) return current
-                if (current.refreshExpiresAt != null && current.serverExpiresAt == current.refreshExpiresAt) return current
-                if (retryAfter?.isAfter(Instant.now()) == true) return current
-            }
-            retryAfter?.let {
-                delay(Duration.between(Instant.now(), it).toMillis().coerceIn(0, 3000))
-                retryAfter = null
-            }
-            return rotate()
+            return rotate(rejected)
         } catch (failure: IOException) {
-            if (forced || failure is ForgeSessionError.RefreshRefused || failure is ForgeError.Validation ||
+            if (rejected == current.token || failure is ForgeSessionError.RefreshRefused ||
+                failure is ForgeSessionError.SignedOut || failure is ForgeError.Validation ||
                 current.expiresAt.instant() == null || current.isExpired()) throw failure
             return current
         }
     }
 
-    private suspend fun rotate(): ForgeCredential {
+    private suspend fun rotate(rejected: String?): ForgeCredential {
         val started = System.nanoTime()
         for (attempt in 0..120) {
-            val saved = read() ?: throw ForgeSessionError.Storage()
-            if (saved.token != current.token || saved.refreshToken != current.refreshToken) {
-                adopt(saved)
-                return saved
-            }
-            if (saved.refreshInProgress != null && saved.refreshInProgress != owner &&
-                saved.refreshStartedAt.instant()?.isAfter(Instant.now().minusSeconds(30)) == true &&
-                attempt < 120 && System.nanoTime() - started < 30_000_000_000L) {
-                delay(250)
+            checkedGeneration = generation
+            checkedAt = System.nanoTime()
+            val saved = read()
+            val pending = pendingMarker
+            if (pending != null && saved.token == pending.token) {
+                replace(pending, current)
+                pendingMarker = null
                 continue
             }
+            if (pending != null || saved.token != current.token || saved.refreshToken != current.refreshToken) adopt(saved)
+            else current = saved
+            if (saved.refreshToken == null) return saved
+            if (saved.refreshInProgress != null && saved.refreshInProgress != owner &&
+                saved.refreshStartedAt.instant()?.isAfter(Instant.now().minusSeconds(30)) == true) {
+                val remaining = 30_000 - (System.nanoTime() - started) / 1_000_000
+                if (attempt == 120 || remaining <= 0) throw ForgeSessionError.Storage()
+                delay(minOf(250L, remaining))
+                continue
+            }
+            if (rejected != saved.token && !saved.isExpired()) {
+                if (!saved.expiresSoon() && saved.refreshInProgress == null) return saved
+                if (saved.refreshExpiresAt != null && saved.serverExpiresAt == saved.refreshExpiresAt) return saved
+                if (retryAfter?.isAfter(Instant.now()) == true) return saved
+            }
+            val retry = retryAfter
+            if (retry != null) {
+                delay(Duration.between(Instant.now(), retry).toMillis().coerceIn(0, 3000))
+                retryAfter = null
+                continue
+            }
+            val checkout = System.nanoTime()
             val marker = saved.copy(refreshInProgress = owner, refreshStartedAt = Instant.now().toString())
             try {
                 replace(saved, marker)
             } catch (failure: ForgeSessionError.Storage) {
-                val latest = read() ?: throw failure
+                val latest = read()
                 if (latest == saved || latest.refreshInProgress == owner) throw failure
                 continue
             }
-            return exchange(saved, marker)
+            exchange(saved, marker, checkout)?.let { return it }
         }
         throw ForgeSessionError.Storage()
     }
 
-    private suspend fun exchange(saved: ForgeCredential, marker: ForgeCredential): ForgeCredential {
+    private suspend fun exchange(saved: ForgeCredential, marker: ForgeCredential, checkout: Long): ForgeCredential? {
         val grant = saved.refreshToken ?: throw ForgeError.InvalidResponse()
         val next = try {
-            http.exchange(mapOf("grant_type" to "refresh_token", "refresh_token" to grant), saved.source)
+            http.exchange(mapOf("grant_type" to "refresh_token", "refresh_token" to grant), saved.source, checkout)
         } catch (_: GitboyOAuthError.InvalidGrant) {
             val latest = read()
-            if (latest != null && (latest.token != saved.token || latest.refreshToken != grant)) {
-                adopt(latest)
-                return latest
-            }
+            if (latest.token != saved.token || latest.refreshToken != grant) return null
             try { replace(marker, null) } catch (_: ForgeSessionError.Storage) {
                 val replacement = read()
-                if (replacement != null && replacement.token != saved.token) {
-                    adopt(replacement)
-                    return replacement
-                }
+                if (replacement.token != saved.token || replacement.refreshToken != grant) return null
             }
             timer?.cancel()
             val failure = ForgeSessionError.RefreshRefused()

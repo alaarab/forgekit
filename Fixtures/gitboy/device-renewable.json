@@ -30,6 +30,7 @@
         "login": "octo"
       },
       "serverExpiresAt": "2099-01-01T01:00:00Z",
+      "refreshToken": "fixture-grant-1",
       "refreshExpiresAt": "2099-04-01T00:00:00Z",
       "source": "deviceFlow"
     }

@@ -307,11 +307,15 @@ struct AccountCredentialStore: Sendable {
 
     // Serialize read-modify-write and migration across store instances in this process.
     private static let lock = NSLock()
+    nonisolated(unsafe) private static var changes: UInt64 = 0
+    static var generation: UInt64 { lock.withLock { changes } }
+
     private typealias ReadResult = ForgeCredentialStore.ReadResult
 
     func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
         try validateCredential(credential, for: account)
         try Self.lock.withLock {
+            defer { Self.changes &+= 1 }
             let item = try nextItem(for: account)
             if try !backend.update(item, credential: credential, accessibility: accessibility),
                try !backend.add(item, credential: credential, accessibility: accessibility),
@@ -334,9 +338,11 @@ struct AccountCredentialStore: Sendable {
     func replace(_ expected: ForgeCredential, with replacement: ForgeCredential?) throws {
         let account = ForgeAccountID(expected)
         try Self.lock.withLock {
+            defer { Self.changes &+= 1 }
             // Take the revision before comparing the data. A concurrent writer
             // then invalidates the conditional Keychain update or delete.
             guard let item = try backend.list(legacy: false).first(where: { $0.key == account.key }),
+                  item.revision?.isEmpty == false,
                   backend.read(account.key) == .found(expected) else { throw ForgeSessionError.storage }
             guard let replacement else {
                 try removeAccount(account, matching: item)
@@ -404,11 +410,15 @@ struct AccountCredentialStore: Sendable {
     }
 
     func remove(_ account: ForgeAccountID) throws {
-        try Self.lock.withLock { try removeAccount(account) }
+        try Self.lock.withLock {
+            defer { Self.changes &+= 1 }
+            try removeAccount(account)
+        }
     }
 
     func removeDefault(_ host: ForgeHost) throws {
         try Self.lock.withLock {
+            defer { Self.changes &+= 1 }
             let legacy = migrate(host)
             if let account = try defaultItem(on: host)?.account {
                 try removeAccount(account)
@@ -520,14 +530,18 @@ final class MemoryCredentialItems: CredentialItems, @unchecked Sendable {
     func add(_ item: CredentialItem, credential: ForgeCredential,
              accessibility: ForgeKeychainAccessibility) throws -> Bool {
         guard items[item.key] == nil else { return false }
-        items[item.key] = (item, credential)
+        var versioned = item
+        versioned.revision = UUID().uuidString
+        items[item.key] = (versioned, credential)
         return true
     }
 
     func update(_ item: CredentialItem, credential: ForgeCredential?,
                 accessibility: ForgeKeychainAccessibility) throws -> Bool {
         guard let previous = items[item.key] else { return false }
-        items[item.key] = (item, credential ?? previous.1)
+        var versioned = item
+        versioned.revision = UUID().uuidString
+        items[item.key] = (versioned, credential ?? previous.1)
         return true
     }
 

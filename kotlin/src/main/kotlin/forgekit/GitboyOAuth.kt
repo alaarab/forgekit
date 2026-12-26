@@ -5,6 +5,7 @@ import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -39,9 +40,15 @@ internal fun ForgeResponse.credential(host: ForgeHost, source: ForgeCredential.S
     )
 }
 
-internal suspend fun ForgeHttp.exchange(fields: Map<String, String>, source: ForgeCredential.Source): ForgeCredential {
+internal suspend fun ForgeHttp.exchange(
+    fields: Map<String, String>, source: ForgeCredential.Source, started: Long = System.nanoTime(),
+): ForgeCredential {
     val payload = buildJsonObject { fields.forEach { (key, value) -> put(key, value) } }
-    val response = send(listOf("auth", "oauth", "token"), null, "POST", body = payload, limit = GitboyDeviceFlow.responseLimit)
+    // Include checkout and time queued in the dispatcher in the grant budget.
+    val remaining = ForgeHttp.grantTimeoutMillis - (System.nanoTime() - started) / 1_000_000
+    val response = withTimeoutOrNull(remaining) {
+        send(listOf("auth", "oauth", "token"), null, "POST", body = payload, limit = GitboyDeviceFlow.responseLimit)
+    } ?: throw java.net.SocketTimeoutException("Token exchange timed out.")
     if (response.status == 400) {
         when (response.json().obj().text("error")) {
             "invalid_grant" -> throw GitboyOAuthError.InvalidGrant()

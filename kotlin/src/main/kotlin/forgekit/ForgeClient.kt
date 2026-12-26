@@ -1,7 +1,11 @@
 package forgekit
 
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -256,11 +260,26 @@ class ForgeClient internal constructor(
         else request(path + "subscription", "DELETE", notifications = true)
     }
 
+    // Only resource failures are optional. Carry credential errors across the
+    // fallback boundary without changing the exception seen by callers.
+    private object OptionalDetail : CoroutineContext.Element, CoroutineContext.Key<OptionalDetail> {
+        override val key: CoroutineContext.Key<*> get() = this
+    }
+
+    private class AuthorizationFailure(val error: IOException) : Exception(error)
+
+    private suspend fun bearer(rejected: String? = null): ForgeCredential = try {
+        session.credential(rejected)
+    } catch (error: IOException) {
+        if (coroutineContext[OptionalDetail] != null) throw AuthorizationFailure(error)
+        throw error
+    }
+
     private suspend fun authorized(send: suspend (String) -> ForgeResponse): Pair<ForgeResponse, String> {
-        val credential = currentCredential()
+        val credential = bearer()
         val response = send(credential.token)
         if (response.status == 401 && gitboy && credential.refreshToken != null) {
-            val next = session.credential(rejected = credential.token)
+            val next = bearer(rejected = credential.token)
             if (next.token != credential.token) return send(next.token) to next.token
         }
         return response to credential.token
@@ -338,11 +357,11 @@ class ForgeClient internal constructor(
         if (other != host) throw ForgeError.Validation("This resource belongs to a different forge.")
     }
 
-    private inline fun <T> optional(fallback: T, block: () -> T): T = try {
-        block()
-    } catch (error: ForgeSessionError) {
-        throw error
-    } catch (_: java.io.IOException) {
+    private suspend fun <T> optional(fallback: T, block: suspend () -> T): T = try {
+        withContext(OptionalDetail) { block() }
+    } catch (failure: AuthorizationFailure) {
+        throw failure.error
+    } catch (_: IOException) {
         fallback
     }
 }

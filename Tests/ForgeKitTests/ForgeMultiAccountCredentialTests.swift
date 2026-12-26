@@ -204,6 +204,23 @@ final class ForgeMultiAccountCredentialTests: XCTestCase {
         XCTAssertEqual(store.accounts(on: host), [alice])
     }
 
+    func testUnversionedKeychainItemRequiresOrdinarySaveBeforeReplacementOrDeletion() throws {
+        let keychain = TestCredentialKeychain()
+        let store = keychain.store()
+        let original = SessionTests.valid()
+        let account = ForgeAccountID(original)
+        let marker = original.checkingOutGrant(owner: UUID())
+        try store.save(original, for: account)
+        keychain.removeRevisions()
+        XCTAssertThrowsError(try store.replace(original, with: marker))
+        XCTAssertThrowsError(try store.replace(original, with: nil))
+        XCTAssertEqual(store.credential(for: account), .found(original))
+        try store.save(original, for: account)
+        try store.replace(original, with: marker)
+        try store.replace(marker, with: nil)
+        XCTAssertEqual(store.credential(for: account), .missing)
+    }
+
     func testConcurrentKeychainUpdateCannotBeOverwrittenOrDeletedByAStaleWriter() throws {
         let keychain = TestCredentialKeychain()
         let store = keychain.store()
@@ -429,6 +446,10 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
                legacyAccessGroup: String? = nil, legacyService: String? = nil) -> ForgeKeychainCredentialStore {
         ForgeKeychainCredentialStore(service: service, accessibility: accessibility, accessGroup: accessGroup,
                                      legacyAccessGroup: legacyAccessGroup, legacyService: legacyService, keychain: self)
+    }
+
+    func removeRevisions() {
+        for key in Array(items.keys) { items[key]?[kSecAttrComment as String] = nil }
     }
 
     func seedLegacy(_ credential: ForgeCredential, accessGroup: String? = nil) throws {

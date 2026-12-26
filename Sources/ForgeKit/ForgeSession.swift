@@ -71,10 +71,11 @@ actor GitboySession {
     private var warning: ForgeExpiryWarning?
     private var current: ForgeCredential
     private var flight: Task<ForgeCredential, Error>?
+    private var checked: (time: ContinuousClock.Instant, generation: UInt64)?
     private let owner = UUID()
     private var pendingMarker: ForgeCredential?
     private var retryAfter: Date?
-    private var signedOut: ForgeSessionError?
+    private var signedOut: (any Error)?
 
     init(_ credential: ForgeCredential, transport: GitboyTransport, store: (any ForgeCredentialStoring)?,
          onExpiry: (@Sendable (Date) -> Void)?) {
@@ -85,38 +86,49 @@ actor GitboySession {
         warning = ForgeExpiryWarning(credential, handler: onExpiry)
     }
 
-    func credential(rejected: String? = nil) async throws -> ForgeCredential {
+    func credential(rejected: String? = nil, checkStore: Bool = false) async throws -> ForgeCredential {
+        try Task.checkCancellation()
         if let signedOut { throw signedOut }
         warning?.check(current)
-        if let flight { return try await flight.value }
-        if let rejected, rejected != current.token { return current }
-        guard current.refreshToken != nil else { return current }
-        let forced = rejected != nil
-        guard forced || pendingMarker != nil || current.expiresSoon() || current.refreshInProgress != nil else {
-            return current
+        if let flight {
+            let result = try await wait(for: flight)
+            // A 401 can join an ordinary cache check. Share the ensuing forced renewal too.
+            guard rejected == result.token, result.refreshToken != nil else { return result }
+            if let next = self.flight { return try await wait(for: next) }
+            if let signedOut { throw signedOut }
         }
-        let task = Task { try await renew(forced: forced) }
+        guard current.refreshToken != nil else { return current }
+        if rejected == nil, pendingMarker == nil, current.refreshInProgress == nil, !current.expiresSoon() {
+            guard store != nil else { return current }
+            if !checkStore, let checked, checked.time.duration(to: ContinuousClock().now) < .seconds(3),
+               checked.generation == AccountCredentialStore.generation { return current }
+        }
+        let task = Task { try await renew(rejected: rejected) }
         flight = task
-        return try await task.value
+        return try await wait(for: task)
     }
 
-    /// A stream can lose its original bearer when another request or process rotates it.
-    func rotated(since token: String) async throws -> Bool {
-        if let flight { return try await flight.value.token != token }
-        if token != current.token { return true }
-        guard current.refreshToken != nil, let saved = try read(), saved.token != token else { return false }
-        adopt(saved)
-        return true
+    private func wait(for task: Task<ForgeCredential, Error>) async throws -> ForgeCredential {
+        // Cancellation ends just this iterator, leaving the grant and its save in flight.
+        let (stream, continuation) = AsyncStream<Result<ForgeCredential, Error>>.makeStream()
+        Task {
+            continuation.yield(await task.result)
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let result = await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return try result.get()
     }
 
-    private func read() throws -> ForgeCredential? {
+    private func read() throws -> ForgeCredential {
         guard let store else { return current }
         let account = ForgeAccountID(current)
         switch store.credential(for: account) {
         case .found(let saved):
             guard ForgeAccountID(saved) == account else { throw ForgeError.notSignedIn }
             return saved
-        case .missing: return nil
+        case .missing: throw ForgeError.notSignedIn
         default: throw ForgeSessionError.storage
         }
     }
@@ -137,86 +149,89 @@ actor GitboySession {
         }
     }
 
-    private func renew(forced: Bool) async throws -> ForgeCredential {
+    private func renew(rejected: String?) async throws -> ForgeCredential {
         defer { flight = nil }
         do {
-            if let marker = pendingMarker {
-                if let saved = try read(), saved.token != marker.token {
-                    adopt(saved)
-                } else {
-                    try replace(marker, with: current)
-                    pendingMarker = nil
-                }
-            }
-            if !forced && !current.isExpired() {
-                if !current.expiresSoon() && current.refreshInProgress == nil { return current }
-                if let end = current.refreshExpiresAt, current.serverExpiresAt == end { return current }
-                if let retryAfter, retryAfter > Date() { return current }
-            }
-            if let retryAfter {
-                try await Task.sleep(for: .seconds(min(3, max(0, retryAfter.timeIntervalSinceNow))))
-                self.retryAfter = nil
-            }
-            return try await rotate()
+            return try await rotate(rejected: rejected)
         } catch ForgeSessionError.refreshRefused {
             throw ForgeSessionError.refreshRefused
         } catch ForgeError.notSignedIn {
+            warning = nil
+            signedOut = ForgeError.notSignedIn
             throw ForgeError.notSignedIn
         } catch {
-            guard !forced, current.expiresAt != nil, !current.isExpired() else { throw error }
+            guard rejected != current.token, current.expiresAt != nil, !current.isExpired() else { throw error }
             return current
         }
     }
 
-    private func rotate() async throws -> ForgeCredential {
+    private func rotate(rejected: String?) async throws -> ForgeCredential {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(30))
         for attempt in 0...120 {
-            guard let saved = try read() else { throw ForgeSessionError.storage }
-            if saved.token != current.token || saved.refreshToken != current.refreshToken {
-                adopt(saved)
-                return saved
-            }
-            if let writer = saved.refreshInProgress, writer != owner, let started = saved.refreshStartedAt,
-               started.timeIntervalSinceNow > -30, attempt < 120, clock.now < deadline {
-                try await Task.sleep(for: .milliseconds(250))
+            checked = (clock.now, AccountCredentialStore.generation)
+            let saved = try read()
+            if let marker = pendingMarker, saved.token == marker.token {
+                try replace(marker, with: current)
+                pendingMarker = nil
                 continue
             }
+            if pendingMarker != nil || saved.token != current.token || saved.refreshToken != current.refreshToken {
+                adopt(saved)
+            } else {
+                current = saved
+            }
+            guard saved.refreshToken != nil else { return saved }
+            if let writer = saved.refreshInProgress, writer != owner, let started = saved.refreshStartedAt,
+               started.timeIntervalSinceNow > -30 {
+                guard attempt < 120, clock.now < deadline else { throw ForgeSessionError.storage }
+                try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(250))))
+                continue
+            }
+            if rejected != saved.token && !saved.isExpired() {
+                if !saved.expiresSoon() && saved.refreshInProgress == nil { return saved }
+                if let end = saved.refreshExpiresAt, saved.serverExpiresAt == end { return saved }
+                if let retryAfter, retryAfter > Date() { return saved }
+            }
+            if let retryAfter {
+                try await Task.sleep(for: .seconds(min(3, max(0, retryAfter.timeIntervalSinceNow))))
+                self.retryAfter = nil
+                continue
+            }
+            let exchangeDeadline = clock.now.advanced(by: GitboyTransport.exchangeTimeout)
             let marker = saved.checkingOutGrant(owner: owner)
             do {
                 try replace(saved, with: marker)
             } catch {
                 // A competing writer may have won since the read above.
-                guard let latest = try read(), latest != saved, latest.refreshInProgress != owner else { throw error }
+                let latest = try read()
+                guard latest != saved, latest.refreshInProgress != owner else { throw error }
                 continue
             }
-            return try await exchange(saved, marker: marker)
+            if let next = try await exchange(saved, marker: marker, deadline: exchangeDeadline) { return next }
         }
         throw ForgeSessionError.storage
     }
 
-    private func exchange(_ saved: ForgeCredential, marker: ForgeCredential) async throws -> ForgeCredential {
+    private func exchange(_ saved: ForgeCredential, marker: ForgeCredential,
+                          deadline: ContinuousClock.Instant) async throws -> ForgeCredential? {
         guard let grant = saved.refreshToken, !grant.isEmpty, transport.host.kind == .gitboy else {
             throw ForgeError.invalidResponse
         }
         let next: ForgeCredential
         do {
             next = try await transport.exchange(["grant_type": "refresh_token", "refresh_token": grant],
-                                                source: saved.source)
+                                                source: saved.source, deadline: deadline)
         } catch GitboyOAuthError.invalidGrant {
-            if let latest = try read(), latest.token != saved.token || latest.refreshToken != grant {
-                adopt(latest)
-                return latest
-            }
+            let latest = try read()
+            if latest.token != saved.token || latest.refreshToken != grant { return nil }
             do { try replace(marker, with: nil) }
             catch {
-                if let latest = try read(), latest.token != saved.token {
-                    adopt(latest)
-                    return latest
-                }
+                let replacement = try read()
+                if replacement.token != saved.token || replacement.refreshToken != grant { return nil }
             }
             warning = nil
-            signedOut = .refreshRefused
+            signedOut = ForgeSessionError.refreshRefused
             throw ForgeSessionError.refreshRefused
         } catch {
             if let network = error as? URLError,
@@ -224,7 +239,7 @@ actor GitboySession {
                 .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
                 .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
                 .clientCertificateRequired, .clientCertificateRejected].contains(network.code) {
-                try? replace(marker, with: saved)
+                do { try replace(marker, with: saved) } catch ForgeSessionError.storage {}
             } else {
                 retryAfter = Date().addingTimeInterval(3)
             }
@@ -234,7 +249,7 @@ actor GitboySession {
               ForgeAccountID(next) == ForgeAccountID(saved) else { throw ForgeError.invalidResponse }
         adopt(next)
         do { try replace(marker, with: next) }
-        catch { pendingMarker = marker }
+        catch ForgeSessionError.storage { pendingMarker = marker }
         return next
     }
 }

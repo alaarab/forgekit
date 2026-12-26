@@ -37,6 +37,36 @@ class CredentialStoreTest {
     }
 
     @Test
+    fun fileLockRetriesContentionAndTimesOutWhenStillBusy() {
+        var attempts = 0
+        val lock = acquireCredentialLock { if (++attempts == 3) "acquired" else null }
+        assertEquals("acquired", lock)
+        assertEquals(3, attempts)
+        assertFailsWith<IOException> { acquireCredentialLock<String>(timeoutMillis = 15) { null } }
+    }
+
+    @Test
+    fun cachedCredentialObservesSavesAndRemovalFromAnotherStore() = runBlocking {
+        val file = MemoryFile()
+        val keys = MemoryKeys()
+        val writer = AndroidKeystoreCredentialStore("test", file, keys)
+        val reader = AndroidKeystoreCredentialStore("test", file, keys)
+        val credential = ForgeCredential(ForgeHost.gitboy("gitboy.example.com"), "first", ForgeUser("one"),
+            expiresAt = "2099-01-01T00:00:00Z", refreshToken = "grant")
+        val next = credential.copy(token = "second", refreshToken = "replacement")
+        writer.save(credential)
+        val client = ForgeClient(credential, reader)
+        assertEquals(credential, client.currentCredential())
+        writer.save(next)
+        assertEquals(next, client.currentCredential())
+        writer.remove(next.account())
+        assertFailsWith<ForgeSessionError.SignedOut> { client.currentCredential() }
+        writer.save(next)
+        assertFailsWith<ForgeSessionError.SignedOut> { client.currentCredential() }
+        client.close()
+    }
+
+    @Test
     fun replacingAGrantPreservesTheDefaultAndRejectsStaleWriters() = runBlocking {
         val file = MemoryFile()
         val keys = MemoryKeys()

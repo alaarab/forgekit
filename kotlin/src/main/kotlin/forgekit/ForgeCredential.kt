@@ -111,9 +111,12 @@ class AndroidKeystoreCredentialStore internal constructor(
         AndroidCredentialKeys,
     )
 
+    internal val generation: Long get() = changes.get()
+
     /** Permanently discard every account in this namespace, even when it cannot be decrypted. */
     suspend fun reset() = storage {
         file.delete()
+        changes.incrementAndGet()
         keys.delete(alias)
     }
 
@@ -215,12 +218,14 @@ class AndroidKeystoreCredentialStore internal constructor(
         check(cipher.iv.size == 12)
         val record = byteArrayOf(formatVersion) + cipher.iv + encrypted
         file.write(record)
+        changes.incrementAndGet()
         // AtomicFile can report a failed rename only through a subsequent read.
         if (!record.contentEquals(file.read())) throw IOException("Credential update was not saved.")
     }
 
     private companion object {
         val lock = Any()
+        val changes = java.util.concurrent.atomic.AtomicLong()
         const val transformation = "AES/GCM/NoPadding"
         const val formatVersion: Byte = 1
 
@@ -231,13 +236,24 @@ class AndroidKeystoreCredentialStore internal constructor(
     }
 }
 
+internal fun <T : Any> acquireCredentialLock(timeoutMillis: Long = 2_000, attempt: () -> T?): T {
+    val deadline = System.nanoTime() + timeoutMillis * 1_000_000
+    for (retry in 0..27) {
+        val remaining = (deadline - System.nanoTime()) / 1_000_000
+        if (remaining <= 0) break
+        attempt()?.let { return it }
+        Thread.sleep(minOf(remaining, 10L shl retry.coerceAtMost(3)))
+    }
+    throw IOException("Timed out waiting for credential storage.")
+}
+
 private class AndroidCredentialFile(path: File) : CredentialFile {
     private val file = AtomicFile(path)
     private val lockFile = File(path.parentFile, path.name + ".lock")
 
     // AtomicFile requires readers and writers to serialize across processes.
     override fun <T> access(action: () -> T): T = RandomAccessFile(lockFile, "rw").use { handle ->
-        val lock = handle.channel.tryLock() ?: throw IOException("Credential storage is busy.")
+        val lock = acquireCredentialLock { handle.channel.tryLock() }
         try { action() } finally { lock.release() }
     }
 

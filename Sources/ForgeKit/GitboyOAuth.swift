@@ -24,10 +24,18 @@ public enum GitboyOAuthError: Error, Equatable, Sendable, LocalizedError {
 }
 
 extension GitboyTransport {
-    func exchange(_ fields: [String: String], source: ForgeCredential.Source) async throws -> ForgeCredential {
+    static let exchangeTimeout: Duration = .seconds(20)
+
+    func exchange(_ fields: [String: String], source: ForgeCredential.Source,
+                  deadline: ContinuousClock.Instant? = nil) async throws -> ForgeCredential {
+        let end = deadline ?? ContinuousClock().now.advanced(by: Self.exchangeTimeout)
+        guard end > ContinuousClock().now else { throw URLError(.timedOut) }
         let body = try JSONEncoder().encode(fields)
-        let (data, http) = try await send("auth/oauth/token", method: "POST", body: body, bearer: nil,
-                                         validate: false, limit: GitboyDeviceFlow.responseLimit)
+        let request = try makeRequest("auth/oauth/token", method: "POST", query: [], body: body)
+        let result = try await session.forgeBoundedResponse(for: request, limit: GitboyDeviceFlow.responseLimit,
+                                                            redirects: GitboyRedirectPolicy(host: host), deadline: end)
+        guard !result.isTruncated else { throw GitboySignInError.responseTooLarge }
+        let (data, http) = (result.data, result.http)
         if http.statusCode == 400 {
             let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             switch response?["error"] as? String {

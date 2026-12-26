@@ -144,7 +144,8 @@ struct ForgeBoundedResponse: Sendable {
 extension URLSession {
     /// Prefix reads cancel early. Log reads keep a rolling tail until EOF.
     func forgeBoundedResponse(for request: URLRequest, limit: Int, keepingTail: Bool = false,
-                              redirects: any URLSessionTaskDelegate) async throws -> ForgeBoundedResponse {
+                              redirects: any URLSessionTaskDelegate,
+                              deadline: ContinuousClock.Instant? = nil) async throws -> ForgeBoundedResponse {
         let (stream, continuation) = AsyncThrowingStream<ForgeBoundedResponse, Error>.makeStream()
         let reader = ForgeBoundedReader(limit: limit, keepingTail: keepingTail, redirects: redirects,
                                         continuation: continuation)
@@ -158,6 +159,14 @@ extension URLSession {
         continuation.onTermination = { termination in
             if case .cancelled = termination { task.cancel() }
         }
+        let timeout = deadline.map { end in
+            Task {
+                do { try await ContinuousClock().sleep(until: end) } catch { return }
+                continuation.finish(throwing: URLError(.timedOut))
+                task.cancel()
+            }
+        }
+        defer { timeout?.cancel() }
         task.resume()
 
         var results = stream.makeAsyncIterator()

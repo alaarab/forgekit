@@ -226,13 +226,14 @@ final class SessionTests: XCTestCase {
 
     func testMissingCheckoutNeverSendsAndLostResponseRetriesAfterDelay() async throws {
         let store = ForgeInMemoryCredentialStore()
-        let client = Self.client(store: store)
+        let removed = Self.client(store: store)
         do {
-            _ = try await client.currentCredential()
-            XCTFail("Expected a storage failure")
-        } catch ForgeSessionError.storage {}
+            _ = try await removed.currentCredential()
+            XCTFail("Expected external sign-out")
+        } catch ForgeError.notSignedIn {}
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
         try store.save(Self.original, for: ForgeAccountID(Self.original))
+        let client = Self.client(store: store)
         StubURLProtocol.fail("POST /api/v1/auth/oauth/token", with: .networkConnectionLost)
         try Fixture.stub("gitboy/oauth-refresh")
         do {
@@ -387,6 +388,234 @@ final class SessionTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(credential.expiresAt).timeIntervalSinceNow, 3600, accuracy: 5)
         XCTAssertEqual(credential.serverExpiresAt, ISO8601Dates.parse("2099-01-01T01:00:00Z"))
+        XCTAssertTrue(credential.refreshToken == "fixture-grant-1")
+        StubURLProtocol.stub("GET /api/v1/user", status: 401)
+        try Fixture.stub("gitboy/user")
+        try Fixture.stub("gitboy/oauth-refresh")
+        let client = GitboyClient(credential: credential, session: StubURLProtocol.session())
+        _ = try await client.currentUser()
+        XCTAssertTrue(try Self.fields(4)["refresh_token"] == credential.refreshToken)
+        let renewed = try await client.currentCredential()
+        XCTAssertTrue(renewed.refreshToken == "fixture-grant-2")
+        XCTAssertTrue(StubURLProtocol.headers.last?["Authorization"] == "Bearer fixture-access-2")
+    }
+
+    func testExchangeHasOneDeadlineEvenAfterReceivingBytes() async throws {
+        XCTAssertEqual(GitboyTransport.exchangeTimeout, .seconds(20))
+        StubURLProtocol.stub("auth/oauth/token", status: 200, body: "{", completes: false)
+        let transport = GitboyTransport(host: .testGitboy, session: StubURLProtocol.session())
+        do {
+            let deadline = ContinuousClock().now.advanced(by: .milliseconds(200))
+            _ = try await transport.exchange([:], source: .authorizationCode, deadline: deadline)
+            XCTFail("Accepted an incomplete response")
+        } catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testCancelledWaiterReturnsBeforeSharedExchangeFinishes() async throws {
+        let started = expectation(description: "Exchange started")
+        let cancelled = expectation(description: "Waiter returned")
+        let release = DispatchSemaphore(value: 0)
+        let body = try Fixture.load("gitboy/oauth-refresh").data
+        StubURLProtocol.stub("auth/oauth/token", status: 200, body: String(decoding: body, as: UTF8.self),
+                             beforeResponse: {
+            started.fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 4), .success, "Timed out waiting to finish exchange")
+        })
+        let store = ForgeInMemoryCredentialStore()
+        try store.save(Self.original, for: ForgeAccountID(Self.original))
+        let client = Self.client(store: store)
+        let waiter = Task {
+            do {
+                _ = try await client.currentCredential()
+                XCTFail("Cancelled waiter received a credential")
+            } catch is CancellationError { cancelled.fulfill() }
+            catch { XCTFail("Unexpected cancellation error") }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        async let other = client.currentCredential()
+        waiter.cancel()
+        await fulfillment(of: [cancelled], timeout: 1)
+        release.signal()
+        let result = try await other
+        XCTAssertTrue(result.refreshToken == "fixture-grant-2")
+        XCTAssertEqual(store.credential(for: ForgeAccountID(result)), .found(result))
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testStreamCheckRetriesPendingSaveWithoutSpendingTheOldGrant() async throws {
+        let store = FailingStore()
+        try store.save(Self.original)
+        try Fixture.stub("gitboy/oauth-refresh")
+        let client = Self.client(store: store)
+        let bearer = try await client.authorization()
+        let token = try await bearer.resolve()
+        let changed = try await client.rotated(bearer, since: token)
+        XCTAssertFalse(changed)
+        guard case .found(let saved) = store.read(.testGitboy) else { return XCTFail("Missing renewal") }
+        XCTAssertTrue(saved.token == token && saved.refreshToken == "fixture-grant-2")
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testStreamCheckWaitsForAnExternalRotationEvenWithFreshCache() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let original = Self.valid()
+        let account = ForgeAccountID(original)
+        try store.save(original, for: account)
+        let client = GitboyClient(credential: original, store: store, session: StubURLProtocol.session())
+        let bearer = try await client.authorization()
+        let token = try await bearer.resolve()
+        let marker = original.checkingOutGrant(owner: UUID())
+        try store.replace(original, with: marker)
+        let newer = Self.valid(rotated: true)
+        let writer = Task {
+            try await Task.sleep(for: .milliseconds(100))
+            try store.replace(marker, with: newer)
+        }
+        let changed = try await client.rotated(bearer, since: token)
+        try await writer.value
+        XCTAssertTrue(changed)
+        let current = try await bearer.resolve()
+        XCTAssertTrue(current == newer.token)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testIdleStreamCheckRenewsExpiredBearer() async throws {
+        try Fixture.stub("gitboy/oauth-refresh")
+        let client = Self.client()
+        let bearer = try await client.authorization()
+        let changed = try await client.rotated(bearer, since: Self.original.token)
+        XCTAssertTrue(changed)
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testFreshCacheObservesReplacementAndPermanentRemoval() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let first = Self.valid()
+        let account = ForgeAccountID(first)
+        try store.save(first, for: account)
+        let client = GitboyClient(credential: first, store: store, session: StubURLProtocol.session())
+        _ = try await client.currentCredential()
+        let next = Self.valid(rotated: true)
+        try store.save(next, for: account)
+        let result = try await client.currentCredential()
+        XCTAssertEqual(result, next)
+        try store.remove(account)
+        for _ in 0..<2 {
+            do {
+                _ = try await client.currentCredential()
+                XCTFail("Reused a signed-out session")
+            } catch ForgeError.notSignedIn {}
+            try store.save(first, for: account)
+        }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testRemovalDuringRenewalDoesNotResurrectTheAccount() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let account = ForgeAccountID(Self.original)
+        try store.save(Self.original, for: account)
+        let data = try Fixture.load("gitboy/oauth-refresh").data
+        StubURLProtocol.stub("auth/oauth/token", status: 200, body: String(decoding: data, as: UTF8.self),
+                             beforeResponse: { try? store.remove(account) })
+        let client = Self.client(store: store)
+        do {
+            _ = try await client.currentCredential()
+            XCTFail("Returned a token after sign-out")
+        } catch ForgeError.notSignedIn {}
+        XCTAssertEqual(store.credential(for: account), .missing)
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testCachedReadsAreThrottledBut401ChecksTheStoreAgain() async throws {
+        let first = Self.valid()
+        let store = FailingStore()
+        try store.save(first)
+        let client = GitboyClient(credential: first, store: store, session: StubURLProtocol.session())
+        let bearer = try await client.authorization()
+        _ = try await bearer.resolve()
+        _ = try await bearer.resolve()
+        XCTAssertEqual(store.readCount, 1)
+        store.lockNextRead()
+        do {
+            _ = try await bearer.resolve(rejected: first.token)
+            XCTFail("Ignored the forced store check")
+        } catch ForgeSessionError.storage {}
+        let token = try await bearer.resolve()
+        XCTAssertTrue(token == first.token)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testAdoptedExpiredCredentialIsRenewedBeforeReturning() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let stale = Self.valid(-5, rotated: true)
+        let account = ForgeAccountID(stale)
+        let expired = Self.original
+        let refusal = try Fixture.load("gitboy/oauth-invalid-grant").data
+        for refused in [true, false] {
+            try store.save(refused ? stale : expired, for: account)
+            if refused {
+                StubURLProtocol.stub("POST /api/v1/auth/oauth/token", status: 400,
+                                     body: String(decoding: refusal, as: UTF8.self),
+                                     beforeResponse: { try? store.save(expired, for: account) })
+            }
+            try Fixture.stub("gitboy/oauth-refresh")
+            let client = GitboyClient(credential: stale, store: store, session: StubURLProtocol.session())
+            let result = try await client.currentCredential()
+            XCTAssertFalse(result.isExpired())
+            XCTAssertEqual(store.credential(for: account), .found(result))
+            XCTAssertTrue(try Self.fields(refused ? 1 : 2)["refresh_token"] == expired.refreshToken)
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 3)
+    }
+
+    func testAccountChangeDiscardsSuccessfulInitialAndRetriedResponses() async throws {
+        for retry in [false, true] {
+            let session = StubURLProtocol.session()
+            let client = retry ? GitboyClient(credential: Self.valid(), session: session)
+                               : GitboyClient(host: .testGitboy, token: "sample", session: session)
+            if retry { try Fixture.stub("gitboy/oauth-refresh") }
+            let transport = GitboyTransport(host: .testGitboy, session: session)
+            let request = URLRequest(url: ForgeHost.testGitboy.apiBase)
+            let bearer = try await client.authorization()
+            do {
+                _ = try await transport.perform(request, bearer: bearer) { sent in
+                    let refused = retry && sent.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-access-1"
+                    if !refused { await client.setToken("replacement") }
+                    let response = try XCTUnwrap(HTTPURLResponse(url: ForgeHost.testGitboy.apiBase,
+                        statusCode: refused ? 401 : 200, httpVersion: nil, headerFields: nil))
+                    return (Data(), response)
+                }
+                XCTFail("Returned the previous account's response")
+            } catch ForgeError.notSignedIn {}
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testPlainTokenHasANonRenewableCredential() async throws {
+        try Fixture.stub("gitboy/user")
+        let client = GitboyClient(host: .testGitboy, token: "sample", session: StubURLProtocol.session())
+        _ = try await client.currentUser()
+        let result = try await client.currentCredential()
+        XCTAssertTrue(result.token == "sample")
+        XCTAssertEqual(result.host, .testGitboy)
+        XCTAssertEqual(result.source, .pastedToken)
+        XCTAssertNil(result.expiresAt)
+        XCTAssertNil(result.refreshToken)
+    }
+
+    func testOptionalCommentsPropagateGatewayFailureDuringRenewal() async throws {
+        let repo = ForgeRepo(host: .testGitboy, owner: "octo", name: "app", description: nil, isPrivate: false,
+                             defaultBranch: "main", isArchived: false, updatedAt: nil, webURL: ForgeHost.testGitboy.webBase)
+        try Fixture.stub("gitboy/issue")
+        StubURLProtocol.stub("/comments", status: 401)
+        StubURLProtocol.stub("auth/oauth/token", status: 502)
+        let client = GitboyClient(credential: Self.valid(), session: StubURLProtocol.session())
+        do {
+            _ = try await client.issue(in: repo, number: 12)
+            XCTFail("Swallowed a renewal failure")
+        } catch ForgeError.server(let status, _) { XCTAssertEqual(status, 502) }
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET", "GET", "POST"])
     }
 
     func testOneRetryOn401AndNoneOnSecondRefusal() async throws {
@@ -418,6 +647,8 @@ private final class FailingStore: ForgeCredentialStoring, @unchecked Sendable {
     private var fail = true
     private var unverified = false
     private var locked = false
+    private var reads = 0
+    var readCount: Int { lock.withLock { reads } }
 
     func lockNextRead() { lock.withLock { locked = true } }
     func failVerification() { lock.withLock { unverified = true } }
@@ -440,6 +671,7 @@ private final class FailingStore: ForgeCredentialStoring, @unchecked Sendable {
 
     func read(_ host: ForgeHost) -> ForgeCredentialStore.ReadResult {
         lock.withLock {
+            reads += 1
             if locked {
                 locked = false
                 return .locked

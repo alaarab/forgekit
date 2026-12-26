@@ -48,7 +48,7 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     private val grants = http.newBuilder().retryOnConnectionFailure(false)
-        .callTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
+        .callTimeout(grantTimeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS).build()
 
     suspend fun send(
         path: List<String>, token: String?, method: String = "GET", query: Map<String, String?> = emptyMap(),
@@ -114,6 +114,7 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
         }
 
     companion object {
+        const val grantTimeoutMillis = 20_000L
         private val defaultClient = OkHttpClient()
         private val jsonMediaType = "application/json".toMediaType()
         private val redirects = setOf(301, 302, 303, 307, 308)

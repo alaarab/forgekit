@@ -226,12 +226,20 @@ A 401 with a renewable credential triggers one renewal and at most one retry
 of that request. A server refusal (`400 invalid_grant`) signs out the account
 unless another writer has already saved a newer credential.
 
-The store marks a renewal in progress without removing the grant. Other
-clients wait up to 30 seconds for the result. An interrupted exchange can
+Clients check the saved account before using a cached renewable token, then
+at most once every three seconds during ordinary requests. A local store
+change, a 401 or a revoked stream prompts an immediate check. Removing the
+account ends the session. A locked store still allows a valid access token.
+
+The store marks a renewal in progress without removing the grant. The exchange
+has a 20-second deadline. Cancelling a waiter leaves the shared exchange running.
+Other clients wait up to 30 seconds for the result. An interrupted exchange can
 retry the saved grant after a short delay. If the server already rotated it,
 reuse can revoke that sign-in. Keep the client alive after a storage failure.
 It uses the valid access token and retries saving a new pair on later requests.
 Custom stores shared by multiple writers should implement atomic `replace`.
+Keychain items saved before revisions were added need an ordinary save
+before a conditional replacement or deletion can succeed.
 
 ### Saving credentials
 

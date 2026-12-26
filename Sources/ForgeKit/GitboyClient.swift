@@ -83,11 +83,13 @@ struct GitboyTransport: Sendable {
         let token = try await bearer?.resolve()
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         let (value, http) = try await fetch(request)
+        if let bearer { try await bearer.client.checkGeneration(bearer.generation) }
         if http.statusCode == 401, let bearer, let token {
             let next = try await bearer.resolve(rejected: token)
             if next != token {
                 request.setValue("Bearer \(next)", forHTTPHeaderField: "Authorization")
                 let (retry, answer) = try await fetch(request)
+                try await bearer.client.checkGeneration(bearer.generation)
                 return (retry, answer, next)
             }
         }
@@ -114,17 +116,22 @@ struct GitboyTransport: Sendable {
     /// Optional comments and checks can be unavailable. An account change or
     /// failed renewal must still end the enclosing operation.
     func optionalData(_ path: String, query: [URLQueryItem] = [], bearer: GitboyBearer) async throws -> Data? {
+        let request = try makeRequest(path, method: "GET", query: query, body: nil)
         do {
-            return try await send(path, query: query, bearer: bearer).0
-        } catch let error as ForgeSessionError {
-            throw error
-        } catch ForgeError.notSignedIn {
-            throw ForgeError.notSignedIn
-        } catch {
-            try Task.checkCancellation()
+            let (data, http, _) = try await perform(request, bearer: bearer) { request in
+                do { return try await read(request, limit: nil) }
+                catch {
+                    try Task.checkCancellation()
+                    throw OptionalResourceUnavailable()
+                }
+            }
+            return (200..<300).contains(http.statusCode) ? data : nil
+        } catch is OptionalResourceUnavailable {
             return nil
         }
     }
+
+    private struct OptionalResourceUnavailable: Error {}
 
     func sendWithToken(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
                        body: Data? = nil, bearer: GitboyBearer?, validate: Bool = true,
@@ -391,18 +398,24 @@ public actor GitboyClient: Forge {
 
     /// Checks the expiry and shares any renewal with pending requests.
     public func currentCredential() async throws -> ForgeCredential {
-        try await credential(rejected: nil)
+        if let token, !token.isEmpty {
+            return ForgeCredential(host: host, token: token, user: nil, scopes: [], expiresAt: nil, source: .pastedToken)
+        }
+        return try await credential(rejected: nil)
     }
 
-    private func credential(rejected: String?) async throws -> ForgeCredential {
+    private func credential(rejected: String?, checkStore: Bool = false) async throws -> ForgeCredential {
         try Task.checkCancellation()
         guard let signIn else { throw ForgeError.notSignedIn }
         guard host.kind == .gitboy else { throw ForgeError.invalidHost }
         do {
-            let result = try await signIn.credential(rejected: rejected)
+            let result = try await signIn.credential(rejected: rejected, checkStore: checkStore)
             try Task.checkCancellation()
             guard self.signIn === signIn else { throw ForgeError.notSignedIn }
             return result
+        } catch ForgeError.notSignedIn {
+            if self.signIn === signIn { invalidate() }
+            throw ForgeError.notSignedIn
         } catch ForgeSessionError.refreshRefused {
             if self.signIn === signIn { invalidate() }
             throw ForgeSessionError.refreshRefused
@@ -415,9 +428,13 @@ public actor GitboyClient: Forge {
         return GitboyBearer(client: self, generation: generation)
     }
 
-    fileprivate func resolve(_ expected: UUID, rejected: String?) async throws -> String {
+    fileprivate func checkGeneration(_ expected: UUID) throws {
         try Task.checkCancellation()
         guard generation == expected else { throw ForgeError.notSignedIn }
+    }
+
+    fileprivate func resolve(_ expected: UUID, rejected: String?) async throws -> String {
+        try checkGeneration(expected)
         if let token { return token }
         let bearer = try await credential(rejected: rejected).token
         guard !bearer.isEmpty, generation == expected else { throw ForgeError.notSignedIn }
@@ -425,8 +442,7 @@ public actor GitboyClient: Forge {
     }
 
     func rotated(_ bearer: GitboyBearer, since token: String) async throws -> Bool {
-        guard generation == bearer.generation, let signIn else { return false }
-        let changed = try await signIn.rotated(since: token)
-        return changed && self.signIn === signIn
+        guard generation == bearer.generation, signIn != nil else { return false }
+        return try await credential(rejected: nil, checkStore: true).token != token
     }
 }
