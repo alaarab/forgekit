@@ -23,6 +23,22 @@ internal class ForgeMapping(private val host: ForgeHost) {
         )
     }
 
+    fun fleetRunner(row: JsonObject): ForgeRunner? {
+        val name = row.nonEmpty("scope_name") ?: return null
+        val scope = when (row.text("scope")) {
+            "org" -> if (name == "own") ForgeRunnerScope.Mine else ForgeRunnerScope.Org(name)
+            "repo" -> {
+                val parts = name.split('/')
+                if (parts.size != 2 || parts.any(String::isBlank)) return null
+                ForgeRunnerScope.Repo(parts[0], parts[1])
+            }
+            "global" -> ForgeRunnerScope.Global
+            else -> return null
+        }
+        val runner = runner(row, scope) ?: return null
+        return if (scope is ForgeRunnerScope.Org) runner.copy(unverifiedAccount = name) else runner
+    }
+
     fun runner(row: JsonObject, scope: ForgeRunnerScope, previous: ForgeRunner? = null): ForgeRunner? {
         val id = row.id("id") ?: return null
         val status = row.text("status")?.lowercase()
@@ -40,8 +56,16 @@ internal class ForgeMapping(private val host: ForgeHost) {
             row["agent_harnesses"] != null -> row.strings("agent_harnesses").map(String::trim).filter(String::isNotEmpty).distinct()
             else -> previous?.agentHarnesses.orEmpty()
         }
+        val inheritedOwner = if (gitboy && scope is ForgeRunnerScope.Repo && row.text("scope") == "org") {
+            scope.owner
+        } else null
+        val registration = when {
+            gitboy && row.text("scope") == "global" -> ForgeRunnerScope.Global
+            inheritedOwner != null -> ForgeRunnerScope.Org(inheritedOwner)
+            else -> scope
+        }
         return ForgeRunner(
-            host, scope, id, row.nonEmpty("name") ?: previous?.name.orEmpty(), labels,
+            host, registration, id, row.nonEmpty("name") ?: previous?.name.orEmpty(), labels,
             if (gitboy) status != "offline" && seen.instant()?.let { it >= Instant.now().minusSeconds(120) } == true
             else status == "online",
             status == "paused", row.flag("busy") ?: previous?.isBusy ?: jobs.isNotEmpty(), seen,
@@ -52,6 +76,8 @@ internal class ForgeMapping(private val host: ForgeHost) {
             row.date("load_reported_at") ?: previous?.loadReportedAt,
             row.double("load_score") ?: previous?.loadScore, row.double("placement_score") ?: previous?.placementScore,
             row.nonEmpty("hold_reason") ?: previous?.holdReason, harnesses,
+            if (gitboy) row.flag("can_start_session") else null, status,
+            inheritedOwner,
         )
     }
 

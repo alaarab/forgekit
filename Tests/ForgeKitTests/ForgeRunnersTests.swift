@@ -55,6 +55,128 @@ final class ForgeRunnersTests: XCTestCase {
 // MARK: - gitboy
 
 extension ForgeRunnersTests {
+    func testCombinedFleetKeepsRegistrationScopesAndUsesOneRead() async throws {
+        try Fixture.stub("gitboy/fleet")
+        let client: any Forge = makeGitboy()
+        let rows = try await client.runnerFleet()
+        XCTAssertEqual(rows.map(\.scope), [.mine, .org("acme"), .repo(owner: "octo", name: "app"), .global])
+        XCTAssertEqual(rows.map(\.canStartSession), [true, false, false, false])
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
+        XCTAssertTrue(StubURLProtocol.requests.first?.url.hasSuffix("/api/v1/user/fleet") == true)
+        let account = rows[1]
+        XCTAssertEqual(account.unverifiedAccount, "acme")
+        do {
+            _ = try await client.setPaused(true, runner: account)
+            XCTFail("An account name alone does not establish an organization")
+        } catch ForgeError.validation(let message) {
+            XCTAssertTrue(message.contains("account kind"))
+        }
+        do {
+            try await client.remove(account)
+            XCTFail("Expected a read-only account")
+        } catch ForgeError.validation(let message) {
+            XCTAssertTrue(message.contains("account kind"))
+        }
+        let instance = try XCTUnwrap(rows.last)
+        do {
+            try await client.remove(instance)
+            XCTFail("Expected a read-only scope")
+        } catch ForgeError.validation { }
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testFleetFallsBackOnlyForMissingRouteAndDeduplicatesInheritedRows() async throws {
+        try Fixture.stub("gitboy/fleet-legacy")
+        try Fixture.stub("gitboy/runners")
+        try Fixture.stub("gitboy/org-runners-legacy")
+        try Fixture.stub("gitboy/repo-runners-legacy")
+        let repo = ForgeRunnerScope.repo(owner: "acme", name: "app")
+        let client = makeGitboy()
+        let rows = try await client.runnerFleet(fallbackScopes: [.mine, .org("acme"), repo])
+        XCTAssertEqual(rows.map(\.runnerID), ["run-1", "run-2", "run-3", "run-4"])
+        XCTAssertEqual(rows.map(\.scope), [.mine, .org("acme"), repo, .global])
+        XCTAssertEqual(StubURLProtocol.requests.count, 4)
+
+        let reversed = try await client.runnerFleet(fallbackScopes: [repo, .org("acme"), .mine])
+        XCTAssertEqual(reversed.map(\.runnerID), ["run-2", "run-3", "run-4", "run-1"])
+        XCTAssertEqual(reversed.map(\.scope), [.org("acme"), repo, .global, .mine])
+        XCTAssertTrue(reversed.allSatisfy { $0.unverifiedAccount == nil })
+        XCTAssertEqual(StubURLProtocol.requests.count, 8)
+        StubURLProtocol.stub("orgs/acme/runners/run-2", status: 200)
+        try await client.remove(XCTUnwrap(reversed.first))
+        XCTAssertEqual(StubURLProtocol.requests.last?.method, "DELETE")
+        XCTAssertTrue(StubURLProtocol.requests.last?.url.hasSuffix("/orgs/acme/runners/run-2") == true)
+        let personal = try await client.runnerFleet()
+        XCTAssertEqual(personal.map(\.runnerID), ["run-1"])
+        XCTAssertEqual(personal.map(\.scope), [.mine])
+        XCTAssertEqual(StubURLProtocol.requests.count, 11)
+
+        StubURLProtocol.reset()
+        StubURLProtocol.stub("user/fleet", status: 403, body: #"{"error":"Token requires read:repo"}"#)
+        do {
+            _ = try await makeGitboy().runnerFleet()
+            XCTFail("Expected a scope error")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .missingScope("read:repo"))
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testFleetStopsWhenSignInChangesDuringAnyRead() async throws {
+        let routes = ["user/fleet", "user/runners", "orgs/acme/runners"]
+        for (index, route) in routes.enumerated() {
+            StubURLProtocol.reset()
+            let client = makeGitboy()
+            for path in routes {
+                let status = path == "user/fleet" ? 404 : 200
+                StubURLProtocol.stub(path, status: status, body: #"[{"id":"r1"}]"#) {
+                    guard route == path else { return }
+                    let changed = DispatchSemaphore(value: 0)
+                    Task {
+                        await client.setToken("second")
+                        await client.setToken("test-token")
+                        changed.signal()
+                    }
+                    XCTAssertEqual(changed.wait(timeout: .now() + 3), .success, "Account change timed out")
+                }
+            }
+            do {
+                _ = try await client.runnerFleet(fallbackScopes: [.mine, .org("acme")])
+                XCTFail("Expected the fleet to discard a previous sign-in")
+            } catch {
+                XCTAssertEqual(error as? ForgeError, .notSignedIn)
+            }
+            XCTAssertEqual(StubURLProtocol.requests.count, index + 1)
+        }
+    }
+
+    func testPublicComputerInitializerUsesTheLegacySessionWindow() async throws {
+        let heartbeat = ISO8601Dates.string(from: Date().addingTimeInterval(-90))
+        StubURLProtocol.stub("user/runners", status: 200, body: """
+        [{"id":"r1","status":"online","last_seen_at":"\(heartbeat)","agent_harnesses":["codex"]}]
+        """)
+        let client = makeGitboy()
+        let runners = try await client.runners(.mine)
+        let runner = try XCTUnwrap(runners.first)
+        XCTAssertTrue(runner.isOnline)
+        let computer = ForgeComputer(runner: runner, harnesses: ["codex"])
+        XCTAssertFalse(computer.isOnline)
+        let loaded = try await client.computers()
+        XCTAssertEqual(loaded.first, computer)
+        XCTAssertTrue(ForgeComputer(runner: runner, harnesses: [], isOnline: true).isOnline)
+    }
+
+    func testSessionReadinessOverridesBothClockAnswers() async throws {
+        let now = ISO8601Dates.string(from: Date())
+        StubURLProtocol.stub("user/runners", status: 200, body: """
+        [{"id":"r1","status":"online","last_seen_at":"\(now)","can_start_session":false,"agent_harnesses":["codex"]},
+         {"id":"r2","status":"online","can_start_session":true,"agent_harnesses":["codex"]}]
+        """)
+        let computers = try await makeGitboy().computers()
+        XCTAssertEqual(computers.map(\.isOnline), [false, true])
+        XCTAssertEqual(computers.map { $0.runner.isOnline }, [true, false])
+    }
+
     func testGitboyMineListMapsTheRunnerAndItsJobs() async throws {
         try Fixture.stub("gitboy/runners")
 

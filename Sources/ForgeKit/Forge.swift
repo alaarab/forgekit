@@ -250,7 +250,7 @@ public enum ForgeError: Error, Equatable, Sendable, LocalizedError {
     case invalidHost
     case notSignedIn
     case unauthorized(String)          // 401, or 403 that is not a scope problem; message from server
-    case missingScope(String)          // e.g. "read:issue" (gitboy 403 "Token requires read:issue")
+    case missingScope(String)          // Empty when the host does not identify a single scope.
     case notFound
     case rateLimited(until: Date?)
     case conflict(String)              // 409 with server message
@@ -269,6 +269,7 @@ public enum ForgeError: Error, Equatable, Sendable, LocalizedError {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "The server rejected this token." : trimmed
         case .missingScope(let scope):
+            if scope.isEmpty { return "Your token is missing a required scope." }
             return "Your token needs the \(scope) scope."
         case .notFound:
             return "That item wasn't found. It may have been deleted, or your token can't see it."
@@ -330,6 +331,10 @@ public protocol Forge: Sendable {
     /// One run with its jobs, in the order a screen lists them (a job is
     /// unique by its id, not its display name).
     func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail
+    /// Refresh whole-run support before presenting run actions. On gitboy
+    /// this explicitly checks the rerun route with an invalid pipeline number.
+    @discardableResult
+    func checkRerunSupport(in repo: ForgeRepo) async throws -> Bool
     /// Re-run, retry the failed jobs of, or cancel a whole run.
     func perform(_ action: ForgeRunAction, on run: ForgeRun) async throws
     /// Retry, cancel or start one job.
@@ -342,6 +347,8 @@ public protocol Forge: Sendable {
     func liveLog(of job: ForgeJob) -> AsyncThrowingStream<ForgeLogEvent, Error>
     /// The runner fleet visible to the signed-in user at `scope`.
     func runners(_ scope: ForgeRunnerScope) async throws -> [ForgeRunner]
+    /// One combined fleet on gitboy. Other hosts and older servers use the supplied scopes.
+    func runnerFleet(fallbackScopes: [ForgeRunnerScope]) async throws -> [ForgeRunner]
     /// Pause or resume one runner; only hosts with `.pauseRunners` accept it.
     func setPaused(_ paused: Bool, runner: ForgeRunner) async throws -> ForgeRunner
     /// Remove a runner registration from its scope.
@@ -448,6 +455,12 @@ public protocol Forge: Sendable {
 extension Forge {
     private func refuse<T>(_ what: String) throws -> T {
         throw ForgeError.server(status: 0, message: "This host can't \(what).")
+    }
+
+    @discardableResult
+    public func checkRerunSupport(in repo: ForgeRepo) async throws -> Bool {
+        guard repo.host == host else { throw ForgeError.invalidHost }
+        return capabilities.contains(.rerunWholeRun)
     }
 
     public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {

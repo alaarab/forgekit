@@ -122,15 +122,9 @@ extension GitboyClient {
             let harnesses = dto.harnesses
             guard dto.capabilities?.agentV1 != false, !harnesses.isEmpty,
                   let runner = mapping.runner(from: dto) else { return nil }
-            // gitboy starts a session only on a computer whose status is
-            // exactly "online" and that checked in within the last minute. A
-            // runner list is looser (two minutes, and paused still counts as
-            // reachable), so the session rule is applied here.
-            let fresh = runner.lastSeenAt.map {
-                mapping.now().timeIntervalSince($0) <= Self.agentOnlineWindow
-            } == true
-            let online = (dto.status ?? "").lowercased() == "online" && fresh
-            return ForgeComputer(runner: runner, harnesses: harnesses, isOnline: online)
+            // Older servers also require an explicit online status.
+            let ready = dto.canStartSession ?? (dto.status?.lowercased() == "online" && ForgeComputer.legacyReadiness(runner))
+            return ForgeComputer(runner: runner, harnesses: harnesses, isOnline: ready)
         }
     }
 
@@ -202,14 +196,16 @@ extension GitboyClient {
         let (data, http) = try await transport.send(Self.agentSessionsPath(issue), method: "POST",
                                                     body: payload, bearer: bearer, validate: false)
         guard (200..<300).contains(http.statusCode) else {
-            // 429 here is the requester's own limit of sessions running at
-            // once, in the server's words. It is not request throttling, and
-            // waiting a moment does not fix it.
-            let message = GitboyTransport.message(from: data)
-            if http.statusCode == 429, !message.isEmpty {
-                throw ForgeError.conflict(message)
+            let failure = GitboyFailure(data)
+            if http.statusCode == 429 {
+                // Older servers used a nonempty 429 body for the session cap.
+                let limit = failure.code.map { $0 == "agent_session_limit" } ?? !failure.message.isEmpty
+                if limit {
+                    throw ForgeError.conflict(failure.message.isEmpty
+                        ? "You have reached the active session limit." : failure.message)
+                }
             }
-            throw GitboyTransport.error(status: http.statusCode, headers: http, data: data)
+            throw failure.error(status: http.statusCode, headers: http)
         }
         return try session(from: data, issue: issue)
     }
@@ -249,10 +245,6 @@ extension GitboyClient {
 // MARK: - Internals
 
 extension GitboyClient {
-    /// How recently a computer must have checked in for gitboy to start a
-    /// session on it.
-    static let agentOnlineWindow: TimeInterval = 60
-
     /// gitboy's session status words. A word this client doesn't know is
     /// `running`: it is not a terminal state, so a screen keeps refreshing.
     static func agentStatus(_ raw: String?) -> ForgeAgentStatus {

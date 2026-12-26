@@ -6,6 +6,13 @@
   "response": {
     "status": 409,
     "body": {
+      "code": "pr_head_changed",
+      "error": "Pull request head changed; inspect the current source before updating it"
+    }
+  },
+  "legacy": {
+    "status": 409,
+    "body": {
       "error": "Pull request head changed; inspect the current source before updating it"
     }
   },
@@ -14,9 +21,10 @@
     "message": "The branch moved. Reload and try again."
   },
   "required": [
+    "$.code",
     "$.error"
   ],
   "match": [
-    "$.error"
+    "$.code"
   ]
 }

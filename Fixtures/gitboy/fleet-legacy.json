@@ -1,0 +1,35 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/user/fleet"
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "error": "Not found",
+      "code": "not_found"
+    }
+  },
+  "expected": [
+    {
+      "runnerID": "run-1"
+    },
+    {
+      "runnerID": "run-2"
+    },
+    {
+      "runnerID": "run-3"
+    },
+    {
+      "runnerID": "run-4"
+    }
+  ],
+  "required": [
+    "$.error",
+    "$.code"
+  ],
+  "live": false,
+  "match": [
+    "$.code"
+  ]
+}

@@ -10,11 +10,17 @@
   watches can resume after a token rotation.
 - Sign in to gitboy in the system browser with PKCE and a custom-scheme
   callback. Older instances keep device sign-in.
+- Swift and Kotlin read gitboy's session readiness and list the combined
+  runner fleet with a read-only token.
+- Check gitboy support for whole-pipeline reruns and start new attempts of
+  every job in a finished pipeline.
+- Read gitboy pull request reviews separately, following page cursors and
+  falling back to embedded reviews on older servers.
 - `ForgeUI` adds themeable SwiftUI views for unified diffs, Markdown,
   highlighted source, and job logs. Logs show ANSI colors, collapse groups,
   and can follow a live job. The parsers also work on Linux.
 - Share gitboy and GitHub response fixtures between Swift and Kotlin tests.
-- Check gitboy response shapes and client-facing error messages in CI with
+- Check gitboy response shapes and error codes in CI with
   the contract checker, using a live instance or recorded answers.
 - Watch CI runs through completion with `Forge.watch(run)`. gitboy streams
   pipeline events with reconnect, and GitHub and Linux poll with backoff.
@@ -52,6 +58,12 @@
 
 ### Fixed
 
+- Swift and Kotlin use gitboy error codes for missing scopes and device
+  sign-in. Swift also uses codes for moved pull request branches, agent
+  session limits, and live log and pipeline refusals. Older servers keep
+  their existing fallbacks.
+- Swift retains every merge blocker and reports an invalid response when
+  a live log ends with an unknown code or a nonterminal job status.
 - A resource from another host is refused with `invalidHost` instead of
   being read or changed on the client's own host.
 - Changing the token ends live logs and watches. It also stops a change that
@@ -81,6 +93,9 @@
 
 ### Upgrading
 
+- The new `ForgeRunnerScope.global` case breaks exhaustive Swift switches.
+  Add a `.global` branch for read-only instance runners. Kotlin callers
+  with exhaustive `when` expressions need `ForgeRunnerScope.Global`.
 - Keep the same Keychain service. Host-only credentials move to account keys
   on first access and remain readable if the move fails. A credential without
   a login uses the empty login until the next successful save with a login on

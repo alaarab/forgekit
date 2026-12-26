@@ -6,6 +6,13 @@
   "response": {
     "status": 409,
     "body": {
+      "code": "pr_target_changed",
+      "error": "Pull request head or target changed while the merge was being built; retry"
+    }
+  },
+  "legacy": {
+    "status": 409,
+    "body": {
       "error": "Pull request target changed; inspect the current target before merging"
     }
   },
@@ -13,9 +20,10 @@
     "kind": "headMoved"
   },
   "required": [
+    "$.code",
     "$.error"
   ],
   "match": [
-    "$.error"
+    "$.code"
   ]
 }

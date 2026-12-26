@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 // MARK: - Paths and links
 
@@ -38,7 +41,8 @@ extension KeyedDecodingContainer {
 /// gitboy answers a list either as a bare array or as `{items, next_cursor}`
 /// depending on the endpoint and its age. Both read the same here.
 struct GitboyPage<Row: Decodable>: Decodable {
-    let items: [Row]
+    fileprivate let decodedItems: [Row]?
+    var items: [Row] { decodedItems ?? [] }
     let nextCursor: String?
 
     enum CodingKeys: String, CodingKey {
@@ -49,11 +53,11 @@ struct GitboyPage<Row: Decodable>: Decodable {
     init(from decoder: Decoder) throws {
         if let keyed = try? decoder.container(keyedBy: CodingKeys.self),
            keyed.contains(.items) || keyed.contains(.nextCursor) {
-            items = try keyed.decodeIfPresent([Row].self, forKey: .items) ?? []
+            decodedItems = try keyed.decodeIfPresent([Row].self, forKey: .items)
             nextCursor = try keyed.decodeIfPresent(String.self, forKey: .nextCursor)
             return
         }
-        items = try decoder.singleValueContainer().decode([Row].self)
+        decodedItems = try decoder.singleValueContainer().decode([Row].self)
         nextCursor = nil
     }
 }
@@ -207,8 +211,9 @@ struct GitboyPullDTO: Decodable, Sendable {
     let htmlURL: String?
     let body: String?
     let headSHA: String?
-    let reviews: [GitboyReviewDTO]?
+    var reviews: [GitboyReviewDTO]?
     let reviewDecision: String?
+    let hasReviewDecision: Bool
     let status: String?
     let mergeBlockers: [String]?
     let checks: [GitboyCheckDTO]?
@@ -257,6 +262,7 @@ struct GitboyPullDTO: Decodable, Sendable {
         headSHA = c.lenient(.headSHA)
         reviews = c.lenient(.reviews)
         reviewDecision = c.lenient(.reviewDecision)
+        hasReviewDecision = c.contains(.reviewDecision)
         status = c.lenient(.status)
         mergeBlockers = c.lenient(.mergeBlockers)
         checks = c.lenient(.checks)
@@ -329,15 +335,14 @@ extension GitboyPullDTO {
     /// `GitHub's reviewDecision from gitboy's reviews: each reviewer's latest verdict
     /// on the head commit, the author's own left out.` (git-host-gitboy.ts)
     ///
-    /// A newer gitboy sends `review_decision` outright; that is taken at its word
-    /// and only falls back to the derivation for a word this client doesn't know.
+    /// A present `review_decision` can explicitly report no decision.
     var forgeReviewDecision: ForgeReviewDecision? {
-        if let raw = reviewDecision?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            switch raw.uppercased() {
+        if hasReviewDecision {
+            switch reviewDecision?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
             case "APPROVED": return .approved
             case "CHANGES_REQUESTED": return .changesRequested
             case "REVIEW_REQUIRED": return .reviewRequired
-            default: break
+            default: return nil
             }
         }
         let head = headSHA ?? ""
@@ -381,7 +386,11 @@ extension GitboyPullDTO {
     }
 
     var forgeReviews: [ForgeReview] {
-        (reviews ?? [])
+        Self.forgeReviews(reviews ?? [])
+    }
+
+    static func forgeReviews(_ rows: [GitboyReviewDTO]) -> [ForgeReview] {
+        rows
             .filter { ($0.reviewerUsername ?? "").isEmpty == false }
             .sorted(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) })
             .map { review in
@@ -430,16 +439,70 @@ extension GitboyClient {
         return ForgePage(items: page.items.compactMap { $0.forgePull(repo: repo) }, next: next)
     }
 
+    public func pullReviews(in repo: ForgeRepo, number: Int) async throws -> [ForgeReview] {
+        guard repo.host == host else { throw ForgeError.invalidHost }
+        let session = watchers.session
+        let path = "\(Self.repoPath(repo))/pulls/\(number)"
+        if let rows = try await reviewRows(path, session: session) {
+            try checkSession(session)
+            return GitboyPullDTO.forgeReviews(rows)
+        }
+        let data = try await sessionData(path, session: session)
+        guard let dto = try? JSONDecoder().decode(GitboyPullDTO.self, from: data) else {
+            throw ForgeError.invalidResponse
+        }
+        return dto.forgeReviews
+    }
+
+    /// Only a missing first page means the server needs the embedded list.
+    private func reviewRows(_ path: String, session: UUID) async throws -> [GitboyReviewDTO]? {
+        var rows: [GitboyReviewDTO] = []
+        var seen = Set<String>()
+        var cursor: String?
+        repeat {
+            var query = [URLQueryItem(name: "paginated", value: "true"),
+                         URLQueryItem(name: "limit", value: "100")]
+            if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+            let data: Data
+            do {
+                data = try await sessionData(path + "/reviews", query: query, session: session)
+            } catch ForgeError.notFound where cursor == nil {
+                return nil
+            } catch ForgeError.server(status: 405, message: _) where cursor == nil {
+                return nil
+            }
+            guard let page = try? JSONDecoder().decode(GitboyPage<GitboyReviewDTO>.self, from: data),
+                  let items = page.decodedItems else { throw ForgeError.invalidResponse }
+            rows.append(contentsOf: items)
+            cursor = page.nextCursor?.isEmpty == false ? page.nextCursor : nil
+            if let cursor, !seen.insert(cursor).inserted { throw ForgeError.invalidResponse }
+        } while cursor != nil
+        return rows
+    }
+
     public func pullRequest(in repo: ForgeRepo, number: Int) async throws -> ForgePullRequestDetail {
         guard repo.host == host else { throw ForgeError.invalidHost }
-        let bearer = try authorization()
-        let base = Self.repoPath(repo)
-        let (data, _) = try await transport.send("\(base)/pulls/\(number)", bearer: bearer)
-        guard let dto = try? JSONDecoder().decode(GitboyPullDTO.self, from: data),
+        let session = watchers.session
+        let path = "\(Self.repoPath(repo))/pulls/\(number)"
+        let data = try await sessionData(path, session: session)
+        guard var dto = try? JSONDecoder().decode(GitboyPullDTO.self, from: data),
               let pull = dto.forgePull(repo: repo) else {
             throw ForgeError.invalidResponse
         }
-        let checks = try await forgeChecks(dto, repo: repo, bearer: bearer)
+        do {
+            if let rows = try await reviewRows(path, session: session) {
+                dto.reviews = rows
+            }
+        } catch let error as ForgeSessionError {
+            throw error
+        } catch {
+            try checkSession(session)
+            guard dto.reviews != nil, !(error is CancellationError),
+                  (error as? URLError)?.code != .cancelled else { throw error }
+        }
+        try checkSession(session)
+        let checks = try await forgeChecks(dto, repo: repo, session: session)
+        try checkSession(session)
         return ForgePullRequestDetail(
             pull: pull,
             body: dto.body ?? "",
@@ -481,25 +544,15 @@ extension GitboyClient {
             return try .confirmed(merged: response.merged, sha: response.mergeCommitSHA,
                                   message: GitboyTransport.message(from: data))
         }
-        let error = GitboyTransport.error(status: http.statusCode, headers: http, data: data)
-        guard case .conflict(let message) = error else { throw error }
-
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let details = ((json?["details"] as? [Any]) ?? []).compactMap { $0 as? String }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        // A branch that moved is named in gitboy's top-level message alone; a
-        // blocked merge is a message plus `details`. The words inside a blocker
-        // ("The head branch is behind main") say nothing about a moved branch.
-        let movedPrefixes = ["pull request head changed", "pull request target changed"]
-        let lowered = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if movedPrefixes.contains(where: { lowered.hasPrefix($0) }) {
-            return .headMoved
+        let failure = GitboyFailure(data)
+        guard http.statusCode == 409 else {
+            throw failure.error(status: http.statusCode, headers: http)
         }
-        if !details.isEmpty {
-            return .refused(Array(details.prefix(10)))
+        if failure.headChanged || failure.targetChanged { return .headMoved }
+        if !failure.details.isEmpty {
+            return .refused(failure.details)
         }
-        return .refused([message.isEmpty ? "gitboy says it can't be merged yet." : message])
+        return .refused([failure.message.isEmpty ? "gitboy says it can't be merged yet." : failure.message])
     }
 
     /// The pull request's target commit, read for a rebase merge that must pin
@@ -532,15 +585,11 @@ extension GitboyClient {
                                                            method: "POST", body: data, bearer: bearer,
                                                            validate: false)
         if (200..<300).contains(http.statusCode) { return }
-        let error = GitboyTransport.error(status: http.statusCode, headers: http, data: responseData)
-        guard case .conflict(let message) = error else { throw error }
-        // The same 409 also covers a closed pull request; only a head that moved
-        // is the "reload and review again" case, worded for the screen.
-        let lowered = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowered.hasPrefix("pull request head changed") {
+        let failure = GitboyFailure(responseData)
+        if http.statusCode == 409, failure.headChanged {
             throw ForgeError.conflict("The branch moved. Reload before reviewing.")
         }
-        throw error
+        throw failure.error(status: http.statusCode, headers: http)
     }
 }
 
@@ -647,8 +696,8 @@ extension GitboyClient {
 extension GitboyClient {
     /// The head commit's pipeline jobs, newest attempt of each, failing first;
     /// commit statuses when there is no pipeline to read jobs from.
-    func forgeChecks(_ dto: GitboyPullDTO, repo: ForgeRepo, bearer: GitboyBearer) async throws -> [ForgeCheck] {
-        let jobs = try await pipelineChecks(dto, repo: repo, bearer: bearer)
+    func forgeChecks(_ dto: GitboyPullDTO, repo: ForgeRepo, session: UUID) async throws -> [ForgeCheck] {
+        let jobs = try await pipelineChecks(dto, repo: repo, session: session)
         let checks: [ForgeCheck] = jobs.isEmpty ? statusChecks(dto) : jobs
         let sorted = checks.sorted(by: { lhs, rhs in
             if lhs.state == rhs.state { return lhs.name < rhs.name }
@@ -658,7 +707,7 @@ extension GitboyClient {
     }
 
     private func pipelineChecks(_ dto: GitboyPullDTO, repo: ForgeRepo,
-                                bearer: GitboyBearer) async throws -> [ForgeCheck] {
+                                session: UUID) async throws -> [ForgeCheck] {
         let sha = dto.headSHA ?? ""
         let branch = dto.headBranch ?? ""
         guard !sha.isEmpty, !branch.isEmpty else { return [] }
@@ -671,7 +720,7 @@ extension GitboyClient {
         let pipelinePath = base + "/pipelines"
         // A repo without CI, or a token that may not read it, simply has no
         // jobs to show: that must not fail the pull request itself.
-        guard let listData = try await transport.optionalData(pipelinePath, query: query, bearer: bearer),
+        guard let listData = try await optionalSessionData(pipelinePath, query: query, session: session),
               let page = try? JSONDecoder().decode(GitboyPage<GitboyPipelineDTO>.self, from: listData),
               // An older gitboy ignores the sha filter; pick this commit's newest run.
               let pipeline = page.items
@@ -679,7 +728,7 @@ extension GitboyClient {
                 .sorted(by: { ($0.iid ?? 0) > ($1.iid ?? 0) })
                 .first,
               let iid = pipeline.iid else { return [] }
-        guard let detailData = try await transport.optionalData("\(pipelinePath)/\(iid)", bearer: bearer),
+        guard let detailData = try await optionalSessionData("\(pipelinePath)/\(iid)", session: session),
               let pipelineDetail = try? JSONDecoder().decode(GitboyPipelineDetailDTO.self, from: detailData) else {
             return []
         }

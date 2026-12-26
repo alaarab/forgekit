@@ -674,6 +674,24 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET", "GET", "POST"])
     }
 
+    func testRefusedRenewalWhileReadingReviewsEndsThePullRequest() async throws {
+        let repo = ForgeRepo(host: .testGitboy, owner: "octo", name: "app", description: nil, isPrivate: false,
+                             defaultBranch: "main", isArchived: false, updatedAt: nil, webURL: ForgeHost.testGitboy.webBase)
+        StubURLProtocol.stub("/pulls/7/reviews", status: 401)
+        StubURLProtocol.stub("/pulls/7", status: 200, body: #"""
+        {"number":7,"title":"Change","state":"open","head_branch":"topic","base_branch":"main",
+         "author_username":"octo","updated_at":"2026-07-01T00:00:00Z",
+         "reviews":[]}
+        """#)
+        try Fixture.stub("gitboy/oauth-invalid-grant")
+        let client = GitboyClient(credential: Self.valid(), session: StubURLProtocol.session())
+        do {
+            _ = try await client.pullRequest(in: repo, number: 7)
+            XCTFail("Swallowed a refused renewal")
+        } catch ForgeSessionError.refreshRefused {}
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET", "GET", "POST"])
+    }
+
     func testOneRetryOn401AndNoneOnSecondRefusal() async throws {
         let client = GitboyClient(credential: Self.valid(), session: StubURLProtocol.session())
         try Fixture.stub("gitboy/oauth-refresh")

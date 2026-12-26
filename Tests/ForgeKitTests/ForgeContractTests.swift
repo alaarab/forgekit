@@ -14,18 +14,21 @@ final class ForgeContractTests: XCTestCase {
         XCTAssertEqual(names, Set(decoders.keys), "Every fixture must have a decoder")
         defer { StubURLProtocol.reset() }
         for name in names.sorted() {
-            StubURLProtocol.reset()
             do {
                 let fixture = try Fixture.load(name)
-                try fixture.stub()
                 let decode = try XCTUnwrap(decoders[name], name)
-                let actual = try await decode()
-                try fixture.assertModel(actual, name: name)
-                let path = URLComponents(string: fixture.request.path)?.percentEncodedPath
-                XCTAssertTrue(StubURLProtocol.requests.contains {
-                    $0.method == fixture.request.method &&
-                        URLComponents(string: $0.url)?.percentEncodedPath == path
-                }, "The client never requested \(name)")
+                let answers: [Fixture.Response?] = [fixture.response, fixture.legacy]
+                for case let answer? in answers {
+                    StubURLProtocol.reset()
+                    try fixture.stub(answer)
+                    let actual = try await decode()
+                    try fixture.assertModel(actual, name: name)
+                    let path = URLComponents(string: fixture.request.path)?.percentEncodedPath
+                    XCTAssertTrue(StubURLProtocol.requests.contains {
+                        $0.method == fixture.request.method &&
+                            URLComponents(string: $0.url)?.percentEncodedPath == path
+                    }, "The client never requested \(name)")
+                }
             } catch {
                 XCTFail("\(name): \(error)")
             }
@@ -44,7 +47,15 @@ final class ForgeContractTests: XCTestCase {
             "user": { try await client.currentUser() },
             "repos": { try await Page(client.repos(cursor: nil, query: nil)) },
             "pulls": { try await Page(client.pullRequests(in: repo, state: .open, cursor: nil)) },
-            "pull": { try await client.pullRequest(in: repo, number: 7) },
+            "pull": {
+                try Fixture.stub("gitboy/pull-reviews-legacy")
+                return try await client.pullRequest(in: repo, number: 7)
+            },
+            "pull-reviews": { try await client.pullReviews(in: repo, number: 7) },
+            "pull-reviews-legacy": {
+                try Fixture.stub("gitboy/pull")
+                return try await client.pullReviews(in: repo, number: 7)
+            },
             "pull-diff": { try await client.diff(of: pull) },
             "error-pull-diff-large": { try await Self.refusal { _ = try await client.diff(of: pull) } },
             "pull-merge": { try await Merge(client.merge(pull, method: .squash, expectedHeadSHA: "head-sha")) },
@@ -79,6 +90,21 @@ final class ForgeContractTests: XCTestCase {
             },
             "pipelines": { try await Page(client.runs(in: repo, branch: nil, cursor: nil)) },
             "pipeline": { try await client.run(in: repo, id: "7") },
+            "rerun-support": { try await client.checkRerunSupport(in: repo) },
+            "rerun-legacy": { try await client.checkRerunSupport(in: repo) },
+            "pipeline-finished": {
+                try Fixture.stub("gitboy/rerun-support")
+                try await client.checkRerunSupport(in: repo)
+                return try await client.run(in: repo, id: "8")
+            },
+            "pipeline-rerun": {
+                try Fixture.stub("gitboy/rerun-support")
+                try Fixture.stub("gitboy/pipeline-finished")
+                try await client.checkRerunSupport(in: repo)
+                let detail = try await client.run(in: repo, id: "8")
+                try await client.perform(.rerunAll, on: detail.run)
+                return client.capabilities.contains(.rerunWholeRun)
+            },
             "pull-pipeline": { try await client.run(in: repo, id: "17") },
             "pull-pipelines": {
                 try Fixture.stub("gitboy/pull")
@@ -93,6 +119,18 @@ final class ForgeContractTests: XCTestCase {
             "runners": {
                 try await RunnerModels(runners: client.runners(.mine), computers: client.computers())
             },
+            "runners-legacy": { try await client.runners(.mine) },
+            "fleet": { try await client.runnerFleet() },
+            "fleet-legacy": {
+                try Fixture.stub("gitboy/runners")
+                try Fixture.stub("gitboy/org-runners-legacy")
+                try Fixture.stub("gitboy/repo-runners-legacy")
+                return try await client.runnerFleet(fallbackScopes: [
+                    .mine, .org("acme"), .repo(owner: "acme", name: "app")
+                ])
+            },
+            "org-runners-legacy": { try await client.runners(.org("acme")) },
+            "repo-runners-legacy": { try await client.runners(.repo(owner: "acme", name: "app")) },
             "repo-runners": { try await client.runners(.repo(owner: "octo", name: "app")) },
             "org-runners": { try await client.runners(.org("acme")) },
             "runner-pause": { try await client.setPaused(true, runner: Self.runner(host)) },
@@ -148,6 +186,8 @@ final class ForgeContractTests: XCTestCase {
             },
             "error-sign-in": { try await Self.refusal { _ = try await client.currentUser() } },
         ]
+        cases["error-forbidden"] = cases["error-issues-scope"]
+        cases["error-agent-throttle"] = cases["error-agent-limit"]
         for name in ["token", "renewable", "authorization-pending", "slow-down", "access-denied", "expired-token", "invalid-grant"] {
             cases["device-" + name] = { try await Poll(flow.poll(deviceCode: "device-1")) }
         }
@@ -242,6 +282,7 @@ final class ForgeContractTests: XCTestCase {
             switch error {
             case .unauthorized(let message): return Refusal(kind: "unauthorized", message: message)
             case .missingScope(let scope): return Refusal(kind: "missingScope", scope: scope)
+            case .rateLimited: return Refusal(kind: "rateLimited")
             case .conflict(let message): return Refusal(kind: "conflict", message: message)
             case .server(let status, let message): return Refusal(kind: "server", message: message, status: status)
             default: throw error

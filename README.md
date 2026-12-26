@@ -241,6 +241,55 @@ Custom stores shared by multiple writers should implement atomic `replace`.
 Keychain items saved before revisions were added need an ordinary save
 before a conditional replacement or deletion can succeed.
 
+### gitboy runners, reviews and reruns
+
+A monitoring token with `read:repo` can call `runnerFleet()` to list personal,
+organization, repository and visible instance runners in one request. Account
+permissions still apply. Instance runners are read-only. A named account in
+the server's organization scope can be a user or an organization. When
+`unverifiedAccount` is present, show that name and disable pause and removal.
+Use the account's own runner list to manage its registrations.
+
+For an older server, pass the scopes to read separately with
+`runnerFleet(fallbackScopes:)` in Swift or `runnerFleet(fallbackScopes)` in
+Kotlin. The default fallback reads personal runners. The scoped `runners`
+calls still work independently.
+
+`ForgeRunner.canStartSession` is the server's answer for the signed-in user.
+`ForgeComputer.isOnline` uses it even when the local clock disagrees. When
+the field is missing, a computer needs an online status and a heartbeat
+within 60 seconds. Runner reachability still uses its own 120-second window.
+
+Pull details use the review list, including an empty list, and follow any
+`next_cursor` returned by the server. To read reviews alone, use
+`GitboyClient.pullReviews(in:number:)` or Kotlin's `pullReviews(repo, number)`.
+Both use the embedded reviews if the list route is missing. If another
+list error occurs, pull details retain any embedded reviews. A standalone
+review request reports the error. Cancellation and account changes stop
+the operation.
+
+Whole-pipeline reruns need repository write access and `write:repo`. The
+server has no capability field for this action. Call `checkRerunSupport`
+explicitly with a writable repository before loading the run. The check
+posts to the rerun route with pipeline number zero, which gitboy rejects
+with `400 validation_failed` before looking up a pipeline. A 404 answers
+false for the checked repository while retaining previously confirmed
+support. A 405 disables reruns. Ordinary reads never send this check.
+
+```swift
+let supported = try await client.checkRerunSupport(in: repo)
+let detail = try await client.run(in: repo, id: runID)
+if supported, detail.canRerunAll {
+    // On confirmation
+    try await client.perform(.rerunAll, on: detail.run)
+}
+```
+
+In Kotlin, check the result of `client.checkRerunSupport(repo)`, then check
+`client.capabilities.rerunWholeRun` and `detail.canRerunAll`. A rerun creates
+new attempts in the same pipeline. A conflict is returned to the caller.
+Retrying failed jobs remains a separate action.
+
 ### Saving credentials
 
 Pass a Keychain service specific to your app, and use the login verified by the
@@ -349,6 +398,26 @@ swift run --package-path Examples/ForgeUIDemo ReviewDemo
 swift run --package-path Examples/ForgeUIDemo BuildDemo
 ```
 
+## gitboy errors
+
+Swift and Kotlin use gitboy's `code` to identify a missing token scope and
+to handle device sign-in. A 403 with `token_scope_required` produces
+`missingScope` in Swift and `MissingScope` in Kotlin. For display, ForgeKit
+uses `required_scope` when supplied, then a scope name in a message such as
+`Token requires read:issue`. If neither gives a name, the scope is empty
+and the error still identifies a missing permission.
+
+In Swift, a 409 with `pr_head_changed` or `pr_target_changed` during a merge
+returns `.headMoved`. A blocked merge keeps all nonempty reasons from `details`.
+Starting an agent session can return a 429 for the active session limit
+(`.conflict`) or for throttling (`.rateLimited`, with `Retry-After` when
+available). Live logs and pipeline watches read `code` on terminal events
+for revoked access and deletion.
+
+Unknown HTTP error codes keep the usual HTTP status handling. Only responses
+without a code use the older message checks, device `error`, or stream
+`status` to recognize these conditions.
+
 ## Contract fixtures
 
 [Fixtures](Fixtures/README.md) records the JSON responses ForgeKit decodes and
@@ -358,7 +427,7 @@ and the Kotlin fixture tests read the same files.
 Run `node scripts/check-contract.mjs --self-test` with Node 20 or newer. gitboy
 CI can check responses from a seeded instance with `--base-url` or from saved
 answers with `--offline`. The checker compares required paths and JSON types
-and reports which fields or matched error messages changed.
+and reports changes to required fields and stable error codes.
 
 ## Watch runs and agent sessions
 

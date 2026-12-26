@@ -121,6 +121,8 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
     }
 }
 
+private val scopeName = Regex("[A-Za-z0-9_]+:[A-Za-z0-9_]+")
+
 internal class GrantNotSent(cause: IOException) : IOException("Could not connect to renew the grant.", cause)
 
 private class GrantBody(private val body: RequestBody) : RequestBody() {
@@ -150,8 +152,6 @@ internal data class ForgeResponse(val status: Int, val headers: Headers, val bod
         val message = row?.text("error_description")?.trim()?.takeIf(String::isNotEmpty)
             ?: row?.text("error")?.trim()?.takeIf(String::isNotEmpty)
             ?: row?.text("message")?.trim()?.takeIf(String::isNotEmpty)
-        val scope = row?.text("required_scope") ?: message?.takeIf { it.startsWith("Token requires ") }
-            ?.removePrefix("Token requires ")?.trim()?.takeIf(String::isNotEmpty)
         val retryAfter = headers["Retry-After"]?.toLongOrNull()?.takeIf { it >= 0 }
         val reset = headers["X-RateLimit-Reset"]?.toLongOrNull()
         val rateLimited = status == 429 || (status == 403 && kind == ForgeKind.github &&
@@ -174,12 +174,18 @@ internal data class ForgeResponse(val status: Int, val headers: Headers, val bod
         if (kind == ForgeKind.github && runnerEndpoint && status in listOf(403, 404)) {
             return ForgeError.Unauthorized("You need admin access to see this repository's runners.", code)
         }
+        if (status == 403 && kind == ForgeKind.gitboy && (code == null || code == "token_scope_required")) {
+            val required = row?.text("required_scope")?.trim()?.takeIf(String::isNotEmpty)
+            val legacy = message?.takeIf { it.startsWith("Token requires ") }
+                ?.removePrefix("Token requires ")?.trim()?.takeIf(String::isNotEmpty)
+            if (code == "token_scope_required" || required != null || legacy != null) {
+                val name = required ?: legacy?.takeIf(scopeName::matches).orEmpty()
+                return ForgeError.MissingScope(name, code)
+            }
+        }
         return when (status) {
             401 -> ForgeError.Unauthorized(message ?: "The server rejected this token.", code)
-            403 -> when {
-                kind == ForgeKind.gitboy && scope != null -> ForgeError.MissingScope(scope, code)
-                else -> ForgeError.Unauthorized(message ?: "The server rejected this request.", code)
-            }
+            403 -> ForgeError.Unauthorized(message ?: "The server rejected this request.", code)
             404 -> ForgeError.NotFound(code)
             409 -> ForgeError.Conflict(message ?: "The request conflicts with the current state.", code)
             else -> ForgeError.Server(status, message ?: "The forge request failed.", code)

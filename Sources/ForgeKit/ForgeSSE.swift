@@ -97,8 +97,8 @@ public struct ForgeSSEParser {
 }
 
 /// The payload of a gitboy job log stream: a text chunk whose `id` is the byte
-/// offset after it, or the terminal status. Unknown events are not log events
-/// and are skipped by the caller.
+/// offset after it, or the terminal code (status on completion and older
+/// servers). Unknown event types are skipped by the caller.
 public enum ForgeLogStreamEvent: Equatable, Sendable {
     case chunk(offset: Int, next: Int, text: String)
     case done(status: String)
@@ -119,9 +119,12 @@ public enum ForgeLogStreamEvent: Equatable, Sendable {
                 self = .chunk(offset: chunk.offset, next: next, text: chunk.text)
             } else if event.event == "done" {
                 struct Done: Decodable {
-                    let status: String
+                    let code: String?
+                    let status: String?
                 }
-                self = .done(status: try decoder.decode(Done.self, from: Data(event.data.utf8)).status)
+                let done = try decoder.decode(Done.self, from: Data(event.data.utf8))
+                guard let status = done.code ?? done.status else { throw ForgeError.invalidResponse }
+                self = .done(status: status)
             } else {
                 return nil
             }

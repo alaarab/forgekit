@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pipelines/8/rerun"
+  },
+  "response": {
+    "status": 201,
+    "body": [
+      {
+        "id": "job-2",
+        "pipeline_id": "pipeline-8",
+        "name": "test",
+        "stage": "test",
+        "attempt": 2,
+        "status": "queued",
+        "allow_failure": false,
+        "html_url": "https://gitboy.example.com/octo/app/pipelines/8?job=job-2",
+        "retry_of": "job-1"
+      }
+    ]
+  },
+  "expected": true,
+  "required": [
+    "$[*].id",
+    "$[*].pipeline_id",
+    "$[*].name",
+    "$[*].status",
+    "$[*].attempt",
+    "$[*].retry_of",
+    "$[*].html_url"
+  ],
+  "live": false
+}
