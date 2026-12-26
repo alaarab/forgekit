@@ -1105,7 +1105,7 @@ class ContractFixtureTest {
             when {
                 request.url.encodedPath.endsWith("reviews") -> response.code(401).body("{}".toResponseBody()).build()
                 request.url.encodedPath.endsWith("token") -> response.code(502).body("{}".toResponseBody()).build()
-                else -> response.code(200).body("""{"number":7,"title":"Change","state":"open","head_branch":"topic",
+                else -> response.code(200).body("""{"index":7,"title":"Change","state":"open","head_branch":"topic",
                     "base_branch":"main","author_username":"octo","reviews":[]}""".toResponseBody()).build()
             }
         })
