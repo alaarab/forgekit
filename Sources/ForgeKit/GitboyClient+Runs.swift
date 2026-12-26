@@ -240,6 +240,17 @@ extension GitboyRunJobDTO {
 
 // MARK: - Client
 
+/// Forge reads capabilities synchronously, including from outside the client actor.
+final class GitboyRerunSupport: @unchecked Sendable {
+    private let lock = NSLock()
+    private var supported = false
+
+    var enabled: Bool {
+        get { lock.withLock { supported } }
+        set { lock.withLock { supported = newValue } }
+    }
+}
+
 extension GitboyClient {
     public func runs(in repo: ForgeRepo, branch: String?, cursor: String?) async throws -> ForgePage<ForgeRun> {
         guard repo.host == host else { throw ForgeError.invalidHost }
@@ -266,6 +277,38 @@ extension GitboyClient {
         return ForgePage(items: page.items.compactMap { $0.forgeRun(repo: repo) }, next: next)
     }
 
+    /// Explicitly check the POST route without targeting a pipeline. gitboy
+    /// requires a positive iid and rejects zero before looking up any jobs.
+    @discardableResult
+    public func checkRerunSupport(in repo: ForgeRepo) async throws -> Bool {
+        guard repo.host == host else { throw ForgeError.invalidHost }
+        let bearer = try authorization()
+        let session = watchers.session
+        let (data, response) = try await transport.send(
+            "\(Self.repoPath(repo))/pipelines/0/rerun", method: "POST", bearer: bearer, validate: false)
+        try checkSession(session)
+        let supported: Bool
+        switch response.statusCode {
+        case 400 where (try? JSONDecoder().decode(GitboyValidationError.self, from: data))?.code == "validation_failed":
+            supported = true
+        case 404:
+            // CI can be unavailable in just this repository.
+            return false
+        case 405:
+            supported = false
+        case 200..<300:
+            throw ForgeError.invalidResponse
+        default:
+            throw GitboyTransport.error(status: response.statusCode, headers: response, data: data)
+        }
+        rerunSupport.enabled = supported
+        return supported
+    }
+
+    private struct GitboyValidationError: Decodable {
+        let code: String
+    }
+
     public func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail {
         guard repo.host == host else { throw ForgeError.invalidHost }
         let bearer = try authorization()
@@ -275,18 +318,21 @@ extension GitboyClient {
               let run = dto.forgeRun(repo: repo, fallbackIID: Int(runID)) else {
             throw ForgeError.invalidResponse
         }
-        return Self.runDetail(run, jobs: dto.jobs ?? [], stages: dto.stages ?? [])
+        return Self.runDetail(run, jobs: dto.jobs ?? [], stages: dto.stages ?? [],
+                              supportsRerun: rerunSupport.enabled)
     }
 
     fileprivate static func runDetail(_ run: ForgeRun, jobs rows: [GitboyRunJobDTO],
-                                      stages: [String]) -> ForgeRunDetail {
+                                      stages: [String], supportsRerun: Bool) -> ForgeRunDetail {
         let jobs = Self.newestJobs(rows, stages: stages)
             .map { $0.forgeJob(run: run, pipelineURL: run.webURL) }
+        let canRerun = supportsRerun && run.status.isTerminal && !run.repo.isArchived && !jobs.isEmpty
+            && jobs.allSatisfy {
+                $0.status.isTerminal && $0.failureReason != "invalid_configuration" && $0.failureReason != "superseded"
+            }
         return ForgeRunDetail(run: run,
                               jobs: jobs,
-                              // gitboy re-runs a pipeline by its jobs; there is
-                              // no whole-run re-run to ask for.
-                              canRerunAll: false,
+                              canRerunAll: canRerun,
                               canRetryFailed: jobs.contains { $0.status == .failed },
                               canCancel: !run.status.isTerminal)
     }
@@ -295,7 +341,25 @@ extension GitboyClient {
         guard run.repo.host == host else { throw ForgeError.invalidHost }
         switch action {
         case .rerunAll:
-            throw ForgeError.server(status: 0, message: "gitboy can't re-run a whole pipeline.")
+            let unsupported = ForgeError.server(status: 0, message: "gitboy can't re-run a whole pipeline.")
+            guard rerunSupport.enabled else { throw unsupported }
+            let path = "\(Self.repoPath(run.repo))/pipelines/\(Self.runSegment(run.runID))/rerun"
+            let session = watchers.session
+            let (data, response) = try await transport.send(path, method: "POST", bearer: authorization(),
+                                                            validate: false)
+            switch response.statusCode {
+            case 201:
+                guard (try? JSONDecoder().decode([GitboyRunJobDTO].self, from: data)) != nil else {
+                    throw ForgeError.invalidResponse
+                }
+            case 405:
+                if watchers.session == session { rerunSupport.enabled = false }
+                throw unsupported
+            case 200..<300:
+                throw ForgeError.invalidResponse
+            default:
+                throw GitboyTransport.error(status: response.statusCode, headers: response, data: data)
+            }
         case .retryFailed:
             try await post("\(Self.repoPath(run.repo))/pipelines/\(Self.runSegment(run.runID))/retry-failed")
         case .cancel:
@@ -531,7 +595,7 @@ extension GitboyClient {
     private func streamRun(_ run: ForgeRun,
                            into continuation: AsyncThrowingStream<ForgeRunDetail, Error>.Continuation,
                            poller: ForgePoller) async throws {
-        var state = GitboyRunWatchState()
+        var state = GitboyRunWatchState(rerunSupport: rerunSupport)
         var retries = 0
         while true {
             try Task.checkCancellation()
@@ -601,6 +665,12 @@ extension GitboyClient {
 private struct GitboyRunEventsUnavailable: Error {}
 
 private struct GitboyRunWatchState {
+    private let rerunSupport: GitboyRerunSupport
+
+    init(rerunSupport: GitboyRerunSupport) {
+        self.rerunSupport = rerunSupport
+    }
+
     private var pipeline: GitboyRunDTO?
     private var jobs: [GitboyRunJobDTO] = []
     private var stages: [String] = []
@@ -667,7 +737,8 @@ private struct GitboyRunWatchState {
             guard let current = pipeline?.forgeRun(repo: run.repo, fallbackIID: Int(run.runID)) else {
                 throw ForgeError.invalidResponse
             }
-            let detail = GitboyClient.runDetail(current, jobs: jobs, stages: stages)
+            let detail = GitboyClient.runDetail(current, jobs: jobs, stages: stages,
+                                                supportsRerun: rerunSupport.enabled)
             if detail != previous {
                 previous = detail
                 if case .terminated = continuation.yield(detail) { throw CancellationError() }

@@ -132,6 +132,146 @@ extension ForgePullsTests {
 // MARK: - gitboy detail
 
 extension ForgePullsTests {
+    func testGitboyReviewListReplacesDetailAndFollowsCursors() async throws {
+        try Fixture.stub("gitboy/pull")
+        StubURLProtocol.stub("pulls/7/reviews", status: 200, body: """
+        {"items":[{"reviewer_username":"reviewer-1","state":"commented"}],"next_cursor":"a+b"}
+        """)
+        StubURLProtocol.stub("pulls/7/reviews", status: 200, body: """
+        {"items":[{"reviewer_username":"reviewer-2","state":"changes_requested"}],"next_cursor":null}
+        """)
+        let detail = try await makeGitboy().pullRequest(in: gitboyRepo(), number: 7)
+        XCTAssertEqual(detail.reviews.map(\.state), [.commented, .changesRequested])
+        XCTAssertEqual(detail.reviewDecision, .changesRequested)
+        let urls = StubURLProtocol.requests.filter { $0.url.contains("/reviews") }.map(\.url)
+        XCTAssertEqual(urls.count, 2)
+        XCTAssertTrue(urls.first?.hasSuffix("?paginated=true&limit=100") == true)
+        XCTAssertTrue(urls.last?.hasSuffix("&cursor=a%2Bb") == true)
+    }
+
+    func testGitboyEmptyReviewsAreAuthoritativeAndFailuresAreVisible() async throws {
+        try Fixture.stub("gitboy/pull")
+        StubURLProtocol.stub("pulls/7/reviews", status: 200, body: "[]")
+        StubURLProtocol.stub("pulls/7/reviews", status: 403, body: #"{"error":"Token requires read:repo"}"#)
+        let client = makeGitboy()
+        let detail = try await client.pullRequest(in: gitboyRepo(), number: 7)
+        XCTAssertTrue(detail.reviews.isEmpty)
+        XCTAssertNil(detail.reviewDecision)
+        let fallback = try await client.pullRequest(in: gitboyRepo(), number: 7)
+        XCTAssertEqual(fallback.reviews.map(\.state), [.approved])
+        XCTAssertEqual(fallback.reviewDecision, .approved)
+        do {
+            _ = try await client.pullReviews(in: gitboyRepo(), number: 7)
+            XCTFail("Expected a scope error")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .missingScope("read:repo"))
+        }
+    }
+
+    func testDetailRetainsEmbeddedReviewsWhenHistoryIsIncomplete() async throws {
+        try Fixture.stub("gitboy/pull")
+        let route = "pulls/7/reviews"
+        StubURLProtocol.stub(route, status: 500)
+        StubURLProtocol.fail(route, with: .timedOut)
+        StubURLProtocol.stub(route, status: 200, body: """
+        {"items":[{"reviewer_username":"reviewer-2","state":"changes_requested"}],"next_cursor":"next"}
+        """)
+        StubURLProtocol.stub(route, status: 200, body: #"{"items":"bad"}"#)
+        StubURLProtocol.stub(route, status: 200, body: #"{"next_cursor":null}"#)
+        let client = makeGitboy()
+        for _ in 0..<4 {
+            let detail = try await client.pullRequest(in: gitboyRepo(), number: 7)
+            XCTAssertEqual(detail.reviews.map(\.state), [.approved])
+            XCTAssertEqual(detail.reviewDecision, .approved)
+        }
+        XCTAssertEqual(StubURLProtocol.requests.filter { $0.url.contains(route) }.count, 5)
+    }
+
+    func testStandaloneReviewFallbackRequiresDetailAccess() async throws {
+        StubURLProtocol.stub("pulls/7/reviews", status: 404, body: #"{"error":"Repository unavailable"}"#)
+        StubURLProtocol.stub("pulls/7", status: 403, body: #"{"error":"Token requires read:repo"}"#)
+        do {
+            _ = try await makeGitboy().pullReviews(in: gitboyRepo(), number: 7)
+            XCTFail("The detail request must still authorize the caller")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .missingScope("read:repo"))
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+        XCTAssertTrue(StubURLProtocol.requests.last?.url.hasSuffix("/pulls/7") == true)
+    }
+
+    func testInvalidationBeforeLegacyReviewFallbackStopsTheSecondRequest() async throws {
+        let client = makeGitboy()
+        try Fixture.stub("gitboy/pull")
+        StubURLProtocol.stub("pulls/7/reviews", status: 404) {
+            let changed = DispatchSemaphore(value: 0)
+            Task {
+                await client.invalidate()
+                changed.signal()
+            }
+            XCTAssertEqual(changed.wait(timeout: .now() + 3), .success, "Sign-out timed out")
+        }
+        do {
+            _ = try await client.pullReviews(in: gitboyRepo(), number: 7)
+            XCTFail("Expected sign-out")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .notSignedIn)
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
+    func testFinalReviewResponseCannotCrossSignInsOrStartChecks() async throws {
+        for standalone in [true, false] {
+            StubURLProtocol.reset()
+            let client = makeGitboy()
+            try Fixture.stub("gitboy/pull")
+            StubURLProtocol.stub("pulls/7/reviews", status: 200, body: "[]") {
+                let changed = DispatchSemaphore(value: 0)
+                Task {
+                    await client.setToken("second")
+                    await client.setToken("test-token")
+                    changed.signal()
+                }
+                XCTAssertEqual(changed.wait(timeout: .now() + 3), .success, "Account change timed out")
+            }
+            do {
+                if standalone {
+                    _ = try await client.pullReviews(in: gitboyRepo(), number: 7)
+                } else {
+                    _ = try await client.pullRequest(in: gitboyRepo(), number: 7)
+                }
+                XCTFail("Expected the previous sign-in to be discarded")
+            } catch {
+                XCTAssertEqual(error as? ForgeError, .notSignedIn)
+            }
+            XCTAssertEqual(StubURLProtocol.requests.count, standalone ? 1 : 2)
+        }
+    }
+
+    func testCancelledHistoryStopsDetailInsteadOfUsingEmbeddedReviews() async throws {
+        try Fixture.stub("gitboy/pull")
+        StubURLProtocol.fail("pulls/7/reviews", with: .cancelled)
+        do {
+            _ = try await makeGitboy().pullRequest(in: gitboyRepo(), number: 7)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .cancelled)
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    func testGitboyReviewCursorCannotRepeat() async throws {
+        StubURLProtocol.stub("pulls/7/reviews", status: 200, body: #"{"items":[],"next_cursor":"a"}"#)
+        do {
+            _ = try await makeGitboy().pullReviews(in: gitboyRepo(), number: 7)
+            XCTFail("Expected an invalid cursor")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .invalidResponse)
+        }
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
     func testGitboyReviewDecisionChangesRequestedWins() async throws {
         let reviews = """
         [
@@ -145,6 +285,7 @@ extension ForgePullsTests {
            "created_at":"2026-11-02T11:00:00Z","body":"Please fix"}
         ]
         """
+        StubURLProtocol.stub("pulls/7/reviews", status: 404)
         StubURLProtocol.stub("pulls/7", status: 200,
                              body: gitboyDetailJSON(number: 7, reviews: reviews))
 
@@ -168,6 +309,7 @@ extension ForgePullsTests {
 
     func testGitboyApprovalsCountOnlyOnTheHeadAndNeverTheAuthor() async throws {
         // Only a stale approval and the author's own: no decision at all.
+        StubURLProtocol.stub("pulls/8/reviews", status: 404)
         StubURLProtocol.stub("pulls/8", status: 200, body: gitboyDetailJSON(number: 8, reviews: """
         [
           {"reviewer_username":"alice","state":"approved","commit_sha":"old-sha",
@@ -180,6 +322,7 @@ extension ForgePullsTests {
         XCTAssertNil(stale.reviewDecision)
 
         // A second reviewer on the head is an approval.
+        StubURLProtocol.stub("pulls/9/reviews", status: 404)
         StubURLProtocol.stub("pulls/9", status: 200, body: gitboyDetailJSON(number: 9, reviews: """
         [
           {"reviewer_username":"bob","state":"approved","commit_sha":"head-sha",
@@ -193,6 +336,7 @@ extension ForgePullsTests {
     func testGitboyMergeabilityFollowsItsStatusAndBlockers() async throws {
         // Queued in call order; the pipeline lookups that follow are 404 and
         // are treated as "no jobs", which is the old-gitboy case.
+        StubURLProtocol.stub("pulls/30/reviews", status: 404)
         StubURLProtocol.stub("pulls/30", status: 200,
                              body: gitboyDetailJSON(number: 30, status: "conflict"))
         StubURLProtocol.stub("pulls/30", status: 200,
@@ -222,6 +366,7 @@ extension ForgePullsTests {
     }
 
     func testGitboyChecksComeFromTheNewestPipelineAndItsNewestAttempts() async throws {
+        StubURLProtocol.stub("pulls/40/reviews", status: 404)
         StubURLProtocol.stub("pulls/40", status: 200, body: """
         {"index":40,"title":"Add pulls","author_username":"octo","state":"open","merged_at":null,
          "head_branch":"feature","base_branch":"main","head_sha":"head-sha","status":"mergeable",

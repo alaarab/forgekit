@@ -1,10 +1,12 @@
 package forgekit
 
+import java.time.Instant
 import kotlinx.serialization.Serializable
 
 @Serializable
 sealed interface ForgeRunnerScope {
     @Serializable data object Mine : ForgeRunnerScope
+    @Serializable data object Global : ForgeRunnerScope
     @Serializable data class Org(val org: String) : ForgeRunnerScope
     @Serializable data class Repo(val owner: String, val name: String) : ForgeRunnerScope
 }
@@ -29,12 +31,21 @@ data class ForgeRunner(
     val capacity: Int? = null, val isEphemeral: Boolean = false, val currentJobs: List<ForgeRunnerJob> = emptyList(),
     val load: ForgeRunnerLoad? = null, val loadReportedAt: String? = null, val loadScore: Double? = null,
     val placementScore: Double? = null, val holdReason: String? = null, val agentHarnesses: List<String> = emptyList(),
+    val canStartSession: Boolean? = null, val status: String? = null,
+    /** The server supplied a name but did not identify the account kind. */
+    val unverifiedAccount: String? = null,
 ) {
     val id: String get() = "${host.id}/runner/$runnerID"
 }
 
 @Serializable
-data class ForgeComputer(val runner: ForgeRunner, val harnesses: List<String>)
+data class ForgeComputer(
+    val runner: ForgeRunner, val harnesses: List<String>,
+    val isOnline: Boolean = runner.canStartSession ?: (
+        (runner.status?.let { it == "online" } ?: (runner.isOnline && !runner.isPaused)) &&
+            runner.lastSeenAt.instant()?.let { it >= Instant.now().minusSeconds(60) } == true
+    ),
+)
 
 fun List<ForgeRunner>.computers(): List<ForgeComputer> =
     filter { it.agentHarnesses.isNotEmpty() }.map { ForgeComputer(it, it.agentHarnesses) }

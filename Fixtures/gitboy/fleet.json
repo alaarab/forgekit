@@ -1,0 +1,116 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/user/fleet"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": "r1",
+        "name": "runner-1",
+        "scope": "org",
+        "scope_id": "s1",
+        "labels": [],
+        "status": "online",
+        "last_seen_at": "2026-11-03T11:59:30Z",
+        "busy": false,
+        "current_jobs": [],
+        "agent_harnesses": [
+          "codex"
+        ],
+        "capabilities": {
+          "agent_v1": true
+        },
+        "scope_name": "own",
+        "can_start_session": true
+      },
+      {
+        "id": "r2",
+        "name": "runner-2",
+        "scope": "org",
+        "scope_id": "s2",
+        "labels": [],
+        "status": "online",
+        "last_seen_at": "2026-11-03T11:59:30Z",
+        "busy": false,
+        "current_jobs": [],
+        "agent_harnesses": [
+          "codex"
+        ],
+        "capabilities": {
+          "agent_v1": true
+        },
+        "scope_name": "acme",
+        "can_start_session": false
+      },
+      {
+        "id": "r3",
+        "name": "runner-3",
+        "scope": "repo",
+        "scope_id": "s3",
+        "labels": [],
+        "status": "online",
+        "last_seen_at": "2026-11-03T11:59:30Z",
+        "busy": false,
+        "current_jobs": [],
+        "agent_harnesses": [
+          "codex"
+        ],
+        "capabilities": {
+          "agent_v1": true
+        },
+        "scope_name": "octo/app",
+        "can_start_session": false
+      },
+      {
+        "id": "r4",
+        "name": "runner-4",
+        "scope": "global",
+        "scope_id": null,
+        "labels": [],
+        "status": "online",
+        "last_seen_at": "2026-11-03T11:59:30Z",
+        "busy": false,
+        "current_jobs": [],
+        "agent_harnesses": [
+          "codex"
+        ],
+        "capabilities": {
+          "agent_v1": true
+        },
+        "scope_name": "instance",
+        "can_start_session": false
+      }
+    ]
+  },
+  "expected": [
+    {
+      "runnerID": "r1",
+      "canStartSession": true
+    },
+    {
+      "runnerID": "r2",
+      "canStartSession": false,
+      "unverifiedAccount": "acme"
+    },
+    {
+      "runnerID": "r3",
+      "canStartSession": false
+    },
+    {
+      "runnerID": "r4",
+      "canStartSession": false
+    }
+  ],
+  "required": [
+    "$[*].id",
+    "$[*].scope",
+    "$[*].agent_harnesses",
+    "$[*].capabilities",
+    "$[*].status",
+    "$[*].last_seen_at",
+    "$[*].scope_name",
+    "$[*].can_start_session"
+  ]
+}

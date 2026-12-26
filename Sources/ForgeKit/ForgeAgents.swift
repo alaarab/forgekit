@@ -11,12 +11,17 @@ public struct ForgeComputer: Codable, Hashable, Sendable, Identifiable {
     /// session decides, and a paused computer never qualifies.
     public let isOnline: Bool
 
-    /// `isOnline` defaults to "the runner is online and not paused"; a host
-    /// with a tighter rule passes its own answer.
+    /// Prefer the host's readiness flag when the caller has no separate answer.
     public init(runner: ForgeRunner, harnesses: [String], isOnline: Bool? = nil) {
         self.runner = runner
         self.harnesses = harnesses
-        self.isOnline = isOnline ?? (runner.isOnline && !runner.isPaused)
+        self.isOnline = isOnline ?? runner.canStartSession ?? Self.legacyReadiness(runner)
+    }
+
+    static func legacyReadiness(_ runner: ForgeRunner) -> Bool {
+        guard runner.isOnline, !runner.isPaused else { return false }
+        guard runner.host.kind == .gitboy else { return true }
+        return runner.lastSeenAt.map { Date().timeIntervalSince($0) <= 60 } == true
     }
 
     public var id: String { runner.id }

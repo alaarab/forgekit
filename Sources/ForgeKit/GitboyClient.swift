@@ -252,7 +252,10 @@ struct GitboyReposPage: Decodable, Sendable {
 /// this type only knows where the two read endpoints are and what they return.
 public actor GitboyClient: Forge {
     public nonisolated let host: ForgeHost
-    public nonisolated var capabilities: ForgeCapabilities { ForgeCapabilities.gitboy }
+    nonisolated let rerunSupport = GitboyRerunSupport()
+    public nonisolated var capabilities: ForgeCapabilities {
+        rerunSupport.enabled ? ForgeCapabilities.gitboy.union(.rerunWholeRun) : .gitboy
+    }
 
     /// Internal, not private: the pulls extension in another file reads these.
     let transport: GitboyTransport
@@ -268,7 +271,10 @@ public actor GitboyClient: Forge {
 
     public func setToken(_ token: String?) {
         guard !invalidated else { return }
-        if self.token != token { watchers.signOut() }
+        if self.token != token {
+            watchers.signOut()
+            rerunSupport.enabled = false
+        }
         self.token = token
     }
 
@@ -276,6 +282,7 @@ public actor GitboyClient: Forge {
     /// Later calls fail with `.notSignedIn`.
     public func invalidate() {
         invalidated = true
+        rerunSupport.enabled = false
         token = nil
         watchers.signOut()
     }
@@ -309,6 +316,26 @@ public actor GitboyClient: Forge {
         // An empty cursor is "no more pages", the same as null.
         let next = (page.nextCursor?.isEmpty == false) ? page.nextCursor : nil
         return ForgePage(items: repos, next: next)
+    }
+
+    func checkSession(_ session: UUID) throws {
+        try Task.checkCancellation()
+        guard watchers.session == session else { throw ForgeError.notSignedIn }
+    }
+
+    /// Keep every read in a multi-request operation on its original sign-in,
+    /// including when a failed request might trigger a fallback.
+    func sessionData(_ path: String, query: [URLQueryItem] = [], session: UUID) async throws -> Data {
+        try checkSession(session)
+        let data: Data
+        do {
+            data = try await transport.send(path, query: query, bearer: authorization()).0
+        } catch {
+            try checkSession(session)
+            throw error
+        }
+        try checkSession(session)
+        return data
     }
 
     func authorization() throws -> String {

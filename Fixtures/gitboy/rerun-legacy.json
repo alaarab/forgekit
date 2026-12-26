@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pipelines/0/rerun"
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "error": "Not found",
+      "code": "not_found"
+    }
+  },
+  "expected": false,
+  "required": [
+    "$.error",
+    "$.code"
+  ],
+  "live": false,
+  "match": [
+    "$.code"
+  ]
+}

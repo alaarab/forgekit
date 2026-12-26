@@ -17,7 +17,18 @@
       "base_sha": "base-sha",
       "status": "mergeable",
       "merge_blockers": [],
-      "reviews": [],
+      "reviews": [
+        {
+          "id": "review-1",
+          "issue_id": "issue-7",
+          "reviewer_id": "account-2",
+          "reviewer_username": "reviewer-1",
+          "commit_sha": "head-sha",
+          "state": "approved",
+          "body": "Looks good",
+          "created_at": "2026-11-01T10:00:00Z"
+        }
+      ],
       "body": "",
       "html_url": "https://gitboy.example.com/octo/app/pulls/7",
       "auto_merge": null
@@ -30,7 +41,14 @@
       "headBranch": "pulls",
       "baseBranch": "main"
     },
-    "headSHA": "head-sha"
+    "headSHA": "head-sha",
+    "reviews": [
+      {
+        "reviewer": "reviewer-1",
+        "state": "approved",
+        "body": "Looks good"
+      }
+    ]
   },
   "required": [
     "$.index",

@@ -48,6 +48,9 @@ struct GitboyRunnerDTO: Decodable, Sendable {
     let ephemeral: Bool?
     let busy: Bool?
     let currentJobs: [GitboyRunnerJobDTO]?
+    let scope: String?
+    let scopeName: String?
+    let canStartSession: Bool?
     let agentHarnesses: [String]?
     let capabilities: GitboyRunnerCapabilitiesDTO?
     let load: ForgeRunnerLoad?
@@ -60,6 +63,9 @@ struct GitboyRunnerDTO: Decodable, Sendable {
         case id, name, labels, status, version, capacity, host, ephemeral, busy, capabilities
         case lastSeenAt = "last_seen_at"
         case currentJobs = "current_jobs"
+        case scope
+        case scopeName = "scope_name"
+        case canStartSession = "can_start_session"
         case agentHarnesses = "agent_harnesses"
         case load
         case loadReportedAt = "load_reported_at"
@@ -82,6 +88,9 @@ struct GitboyRunnerDTO: Decodable, Sendable {
         ephemeral = c.lenient(.ephemeral)
         busy = c.lenient(.busy)
         currentJobs = c.lenient(.currentJobs)
+        scope = c.lenient(.scope)
+        scopeName = c.lenient(.scopeName)
+        canStartSession = c.lenient(.canStartSession)
         agentHarnesses = c.lenient(.agentHarnesses)
         capabilities = c.lenient(.capabilities)
         load = c.lenient(.load)
@@ -89,6 +98,19 @@ struct GitboyRunnerDTO: Decodable, Sendable {
         loadScore = c.lenient(.loadScore)
         placementScore = c.lenient(.placementScore)
         holdReason = c.lenient(.holdReason)
+    }
+
+    var fleetScope: ForgeRunnerScope? {
+        guard let name = GitboyRunnerMapping.nonEmpty(scopeName) else { return nil }
+        switch scope {
+        case "global": return .global
+        case "org": return name == "own" ? .mine : .org(name)
+        case "repo":
+            let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+            return .repo(owner: String(parts[0]), name: String(parts[1]))
+        default: return nil
+        }
     }
 
     /// The harnesses the runner offers, trimmed, without blanks or repeats,
@@ -132,7 +154,8 @@ struct GitboyRunnerMapping {
 
     /// `previous` fills in what a write's answer leaves out — the PATCH row
     /// carries no busy flag, no current jobs and no capacity.
-    func runner(from dto: GitboyRunnerDTO, previous: ForgeRunner? = nil) -> ForgeRunner? {
+    func runner(from dto: GitboyRunnerDTO, previous: ForgeRunner? = nil,
+                combined: Bool = false) -> ForgeRunner? {
         guard let runnerID = Self.nonEmpty(dto.id) else { return nil }
         let status = (dto.status ?? "").lowercased()
         let lastSeen = ISO8601Dates.parse(dto.lastSeenAt) ?? previous?.lastSeenAt
@@ -140,9 +163,19 @@ struct GitboyRunnerMapping {
             && lastSeen.map { now().timeIntervalSince($0) <= Self.onlineWindow } == true
         let jobs = dto.currentJobs.map { rows in rows.compactMap { job(from: $0) } }
             ?? previous?.currentJobs ?? []
+        var registration = scope
+        var unverifiedAccount: String?
+        if dto.scope == "global" {
+            registration = .global
+        } else if case .repo(let owner, _) = scope, dto.scope == "org" {
+            registration = .org(owner)
+            unverifiedAccount = owner
+        } else if combined, case .org(let name) = scope {
+            unverifiedAccount = name
+        }
         return ForgeRunner(
             host: host,
-            scope: scope,
+            scope: registration,
             runnerID: runnerID,
             name: Self.nonEmpty(dto.name) ?? previous?.name ?? "",
             labels: dto.labels ?? previous?.labels ?? [],
@@ -159,7 +192,9 @@ struct GitboyRunnerMapping {
             loadReportedAt: ISO8601Dates.parse(dto.loadReportedAt) ?? previous?.loadReportedAt,
             loadScore: dto.loadScore ?? previous?.loadScore,
             placementScore: dto.placementScore ?? previous?.placementScore,
-            holdReason: Self.nonEmpty(dto.holdReason) ?? previous?.holdReason)
+            holdReason: Self.nonEmpty(dto.holdReason) ?? previous?.holdReason,
+            canStartSession: dto.canStartSession,
+            unverifiedAccount: unverifiedAccount)
     }
 
     func job(from dto: GitboyRunnerJobDTO) -> ForgeRunnerJob? {
@@ -207,9 +242,31 @@ struct GitboyRunnerMapping {
 // MARK: - Client
 
 extension GitboyClient {
+    public func runnerFleet(fallbackScopes: [ForgeRunnerScope]) async throws -> [ForgeRunner] {
+        let session = watchers.session
+        let data: Data
+        do {
+            data = try await sessionData("user/fleet", session: session)
+        } catch ForgeError.notFound, ForgeError.server(status: 405, message: _) {
+            var rows: [ForgeRunner] = []
+            for scope in fallbackScopes {
+                try checkSession(session)
+                rows.append(contentsOf: try await runners(scope))
+                try checkSession(session)
+            }
+            return ForgeRunner.uniqueRegistrations(rows)
+        }
+        guard let page = try? JSONDecoder().decode(GitboyPage<GitboyRunnerDTO>.self, from: data) else {
+            throw ForgeError.invalidResponse
+        }
+        return page.items.compactMap { dto in
+            guard let scope = dto.fleetScope else { return nil }
+            return GitboyRunnerMapping(host: host, scope: scope).runner(from: dto, combined: true)
+        }
+    }
+
     public func runners(_ scope: ForgeRunnerScope) async throws -> [ForgeRunner] {
-        let bearer = try authorization()
-        let (data, _) = try await transport.send(Self.runnersPath(scope), bearer: bearer)
+        let data = try await sessionData(Self.runnersPath(scope), session: watchers.session)
         guard let page = try? JSONDecoder().decode(GitboyPage<GitboyRunnerDTO>.self, from: data) else {
             throw ForgeError.invalidResponse
         }
@@ -217,12 +274,19 @@ extension GitboyClient {
         return page.items.compactMap { mapping.runner(from: $0) }
     }
 
+    private func runnerPath(_ runner: ForgeRunner) throws -> String {
+        guard runner.host == host else { throw ForgeError.invalidHost }
+        guard runner.unverifiedAccount == nil else {
+            throw ForgeError.validation("Unknown account kind. Open the account’s runner list to manage this runner.")
+        }
+        return try Self.runnersPath(runner.scope) + "/" + Self.segment(runner.runnerID)
+    }
+
     public func setPaused(_ paused: Bool,
                           runner: ForgeRunner) async throws -> ForgeRunner {
-        guard runner.host == host else { throw ForgeError.invalidHost }
+        let path = try runnerPath(runner)
         let bearer = try authorization()
         let payload = try JSONSerialization.data(withJSONObject: ["status": paused ? "paused" : "online"])
-        let path = Self.runnersPath(runner.scope) + "/" + Self.segment(runner.runnerID)
         let (data, _) = try await transport.send(path, method: "PATCH",
                                                  body: payload, bearer: bearer)
         let mapping = GitboyRunnerMapping(host: host, scope: runner.scope)
@@ -234,16 +298,17 @@ extension GitboyClient {
     }
 
     public func remove(_ runner: ForgeRunner) async throws {
-        guard runner.host == host else { throw ForgeError.invalidHost }
+        let path = try runnerPath(runner)
         let bearer = try authorization()
-        let path = Self.runnersPath(runner.scope) + "/" + Self.segment(runner.runnerID)
         _ = try await transport.send(path, method: "DELETE", bearer: bearer)
     }
 
     /// `.mine` is the owner scope: the runners take jobs from every repository
     /// the account owns, and from no one else's.
-    static func runnersPath(_ scope: ForgeRunnerScope) -> String {
+    static func runnersPath(_ scope: ForgeRunnerScope) throws -> String {
         switch scope {
+        case .global:
+            throw ForgeError.validation("Instance runners are read-only in the combined fleet.")
         case .mine:
             return "user/runners"
         case .org(let org):

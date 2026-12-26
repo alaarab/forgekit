@@ -292,6 +292,7 @@ extension ForgeAutomationTests {
     /// Only a pending one is a merge still to come.
     func testGitboyDetailSaysWhetherAMergeIsQueued() async throws {
         let base = #"{"index":7,"title":"Add pulls","state":"open","head_sha":"abc","head_branch":"","status":"mergeable""#
+        StubURLProtocol.stub("pulls/7/reviews", status: 404)
         StubURLProtocol.stub("pulls/7", status: 200, body: base + """
         ,"auto_merge":{"method":"squash","state":"pending","reason":"Waiting for 1 check",
                        "actor_username":"octo"}}
@@ -301,6 +302,7 @@ extension ForgeAutomationTests {
                        ForgeAutoMerge(method: .squash, requestedBy: "octo", reason: "Waiting for 1 check"))
 
         StubURLProtocol.reset()
+        StubURLProtocol.stub("pulls/7/reviews", status: 404)
         StubURLProtocol.stub("pulls/7", status: 200, body: base + """
         ,"auto_merge":{"method":"squash","state":"canceled","reason":"Canceled by octo",
                        "actor_username":"octo"}}
@@ -309,6 +311,7 @@ extension ForgeAutomationTests {
         XCTAssertNil(canceled.autoMerge)
 
         StubURLProtocol.reset()
+        StubURLProtocol.stub("pulls/7/reviews", status: 404)
         StubURLProtocol.stub("pulls/7", status: 200, body: base + #","auto_merge":null}"#)
         let never = try await makeGitboy().pullRequest(in: repo(.testGitboy), number: 7)
         XCTAssertNil(never.autoMerge)

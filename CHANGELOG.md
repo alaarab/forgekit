@@ -4,6 +4,12 @@
 
 ### Added
 
+- Swift and Kotlin read gitboy's session readiness and list the combined
+  runner fleet with a read-only token.
+- Check gitboy support for whole-pipeline reruns and start new attempts of
+  every job in a finished pipeline.
+- Read gitboy pull request reviews separately, following page cursors and
+  falling back to embedded reviews on older servers.
 - `ForgeUI` adds themeable SwiftUI views for unified diffs, Markdown,
   highlighted source, and job logs. Logs show ANSI colors, collapse groups,
   and can follow a live job. The parsers also work on Linux.
@@ -75,6 +81,9 @@
 
 ### Upgrading
 
+- The new `ForgeRunnerScope.global` case breaks exhaustive Swift switches.
+  Add a `.global` branch for read-only instance runners. Kotlin callers
+  with exhaustive `when` expressions need `ForgeRunnerScope.Global`.
 - Keep the same Keychain service. Host-only credentials move to account keys
   on first access and remain readable if the move fails. A credential without
   a login uses the empty login until the next successful save with a login on

@@ -129,11 +129,26 @@ interface Forge {
     suspend fun currentUser(): ForgeUser
     suspend fun repos(cursor: String? = null, query: String? = null, limit: Int = 50): ForgePage<ForgeRepo>
     suspend fun runners(scope: ForgeRunnerScope): List<ForgeRunner>
+    suspend fun runnerFleet(fallbackScopes: List<ForgeRunnerScope> = listOf(ForgeRunnerScope.Mine)): List<ForgeRunner> {
+        val fleet = linkedMapOf<String, ForgeRunner>()
+        for (scope in fallbackScopes) {
+            for (row in runners(scope)) {
+                val previous = fleet[row.id]
+                if (previous == null || row.scope == ForgeRunnerScope.Global ||
+                    (previous.unverifiedAccount != null && row.unverifiedAccount == null)) {
+                    fleet[row.id] = row
+                }
+            }
+        }
+        return fleet.values.toList()
+    }
     suspend fun setPaused(paused: Boolean, runner: ForgeRunner): ForgeRunner
     suspend fun remove(runner: ForgeRunner)
     suspend fun workflows(repo: ForgeRepo, ref: String? = null): List<ForgeWorkflow>
     suspend fun runs(repo: ForgeRepo, branch: String? = null, cursor: String? = null, limit: Int = 30): ForgePage<ForgeRun>
     suspend fun run(repo: ForgeRepo, id: String): ForgeRunDetail
+    /** Explicitly refresh support for rerunning a whole pipeline. */
+    suspend fun checkRerunSupport(repo: ForgeRepo): Boolean = capabilities.rerunWholeRun
     suspend fun perform(action: ForgeRunAction, run: ForgeRun)
     suspend fun perform(action: ForgeJobAction, job: ForgeJob)
     suspend fun log(job: ForgeJob): String
