@@ -96,7 +96,7 @@ sealed interface GitboySignIn {
             return http.exchange(mapOf(
                 "grant_type" to "authorization_code", "code" to result.substringAfter('='),
                 "redirect_uri" to redirectURI, "code_verifier" to secret,
-            ), ForgeCredential.Source.authorizationCode)
+            ), ForgeCredential.Source.deviceFlow)
         }
     }
 }

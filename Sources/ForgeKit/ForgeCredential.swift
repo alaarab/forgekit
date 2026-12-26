@@ -4,7 +4,6 @@ import Foundation
 public struct ForgeCredential: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public enum Source: String, Codable, Sendable {
         case deviceFlow
-        case authorizationCode
         case pastedToken
     }
 

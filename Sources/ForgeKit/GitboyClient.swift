@@ -414,7 +414,7 @@ public actor GitboyClient: Forge {
             guard self.signIn === signIn else { throw ForgeError.notSignedIn }
             return result
         } catch ForgeError.notSignedIn {
-            if self.signIn === signIn { invalidate() }
+            if await signIn.isSignedOut, self.signIn === signIn { invalidate() }
             throw ForgeError.notSignedIn
         } catch ForgeSessionError.refreshRefused {
             if self.signIn === signIn { invalidate() }

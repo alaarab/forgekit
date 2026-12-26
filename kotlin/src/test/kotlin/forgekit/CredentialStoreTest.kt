@@ -54,8 +54,9 @@ class CredentialStoreTest {
         val credential = ForgeCredential(ForgeHost.gitboy("gitboy.example.com"), "first", ForgeUser("one"),
             expiresAt = "2099-01-01T00:00:00Z", refreshToken = "grant")
         val next = credential.copy(token = "second", refreshToken = "replacement")
-        writer.save(credential)
         val client = ForgeClient(credential, reader)
+        assertFailsWith<ForgeSessionError.SignedOut> { client.currentCredential() }
+        writer.save(credential)
         assertEquals(credential, client.currentCredential())
         writer.save(next)
         assertEquals(next, client.currentCredential())

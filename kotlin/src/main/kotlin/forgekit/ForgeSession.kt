@@ -35,6 +35,7 @@ internal class ForgeSession(
     private val owner = UUID.randomUUID().toString()
     private var pendingMarker: ForgeCredential? = null
     private var retryAfter: Instant? = null
+    private val refusedGrants = mutableSetOf<String>()
     private var signedOut: ForgeSessionError? = null
     private var closed = false
     private var timer: Job? = null
@@ -65,7 +66,9 @@ internal class ForgeSession(
 
     private fun cacheIsFresh(): Boolean {
         if (pendingMarker != null || current.refreshInProgress != null || current.expiresSoon()) return false
-        if (current.refreshToken == null || store == null) return true
+        val grant = current.refreshToken ?: return true
+        if (grant in refusedGrants) return false
+        if (store == null) return true
         val checked = checkedAt ?: return false
         return checkedGeneration == generation && System.nanoTime() - checked < 3_000_000_000L
     }
@@ -110,9 +113,11 @@ internal class ForgeSession(
         val account = current.account()
         val saved = try { storage.read(account) } catch (_: Exception) { throw ForgeSessionError.Storage() }
         if (saved == null) {
-            timer?.cancel()
             val failure = ForgeSessionError.SignedOut()
-            signedOut = failure
+            if (checkedAt != null) {
+                timer?.cancel()
+                signedOut = failure
+            }
             throw failure
         }
         if (saved.account() != account) throw ForgeError.Validation("The saved account changed.")
@@ -144,9 +149,10 @@ internal class ForgeSession(
     private suspend fun rotate(rejected: String?): ForgeCredential {
         val started = System.nanoTime()
         for (attempt in 0..120) {
-            checkedGeneration = generation
-            checkedAt = System.nanoTime()
+            val revision = generation
             val saved = read()
+            checkedGeneration = revision
+            checkedAt = System.nanoTime()
             val pending = pendingMarker
             if (pending != null && saved.token == pending.token) {
                 replace(pending, current)
@@ -155,13 +161,25 @@ internal class ForgeSession(
             }
             if (pending != null || saved.token != current.token || saved.refreshToken != current.refreshToken) adopt(saved)
             else current = saved
-            if (saved.refreshToken == null) return saved
-            if (saved.refreshInProgress != null && saved.refreshInProgress != owner &&
-                saved.refreshStartedAt.instant()?.isAfter(Instant.now().minusSeconds(30)) == true) {
-                val remaining = 30_000 - (System.nanoTime() - started) / 1_000_000
-                if (attempt == 120 || remaining <= 0) throw ForgeSessionError.Storage()
-                delay(minOf(250L, remaining))
-                continue
+            val grant = saved.refreshToken ?: return saved
+            if (grant in refusedGrants) {
+                try { replace(saved, null) } catch (_: ForgeSessionError.Storage) {
+                    if (read().refreshToken != grant) continue
+                }
+                timer?.cancel()
+                val failure = ForgeSessionError.RefreshRefused()
+                signedOut = failure
+                throw failure
+            }
+            if (saved.refreshInProgress != null && saved.refreshInProgress != owner) {
+                if (saved.refreshStartedAt.instant()?.isAfter(Instant.now().minusSeconds(30)) == true) {
+                    val remaining = 30_000 - (System.nanoTime() - started) / 1_000_000
+                    if (attempt == 120 || remaining <= 0) throw ForgeSessionError.Storage()
+                    delay(minOf(250L, remaining))
+                    continue
+                }
+                // The owner may still be trying to save a successful rotation.
+                if (!saved.isExpired()) return saved
             }
             if (rejected != saved.token && !saved.isExpired()) {
                 if (!saved.expiresSoon() && saved.refreshInProgress == null) return saved
@@ -193,16 +211,8 @@ internal class ForgeSession(
         val next = try {
             http.exchange(mapOf("grant_type" to "refresh_token", "refresh_token" to grant), saved.source, checkout)
         } catch (_: GitboyOAuthError.InvalidGrant) {
-            val latest = read()
-            if (latest.token != saved.token || latest.refreshToken != grant) return null
-            try { replace(marker, null) } catch (_: ForgeSessionError.Storage) {
-                val replacement = read()
-                if (replacement.token != saved.token || replacement.refreshToken != grant) return null
-            }
-            timer?.cancel()
-            val failure = ForgeSessionError.RefreshRefused()
-            signedOut = failure
-            throw failure
+            refusedGrants.add(grant)
+            return null
         } catch (failure: IOException) {
             if (failure is GrantNotSent) {
                 try { replace(marker, saved) } catch (_: ForgeSessionError.Storage) {}

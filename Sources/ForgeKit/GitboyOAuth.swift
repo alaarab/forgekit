@@ -146,6 +146,6 @@ public actor GitboyAuthorization {
         self.verifier = nil
         return try await transport.exchange(["grant_type": "authorization_code", "code": code,
                                              "code_verifier": verifier, "redirect_uri": redirectURI],
-                                            source: .authorizationCode)
+                                            source: .deviceFlow)
     }
 }

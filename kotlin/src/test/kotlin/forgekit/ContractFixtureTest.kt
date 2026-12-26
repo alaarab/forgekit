@@ -273,6 +273,10 @@ class ContractFixtureTest {
         val credential = browser.complete(callback)
         success.assertModel(forgeJson.encodeToJsonElement(credential))
         assertTrue(credential.refreshToken != null)
+        val other = ForgeCredential(ForgeHost.github, fakeToken)
+        val stored = forgeJson.encodeToString(listOf(other, credential))
+        val legacy = forgeJson.decodeFromString<List<LegacyCredential>>(stored)
+        assertEquals(listOf(LegacySource.personalToken, LegacySource.deviceFlow), legacy.map { it.source })
         val exchange = requests.last()
         assertEquals("authorization_code", exchange.text("grant_type"))
         assertTrue(exchange.text("code") == "example")
@@ -421,12 +425,10 @@ class ContractFixtureTest {
             if (sends.incrementAndGet() == 1) throw java.io.IOException("Lost reply")
             response.code(200).body(fixture("gitboy/oauth-refresh").response.body.toString().toResponseBody()).build()
         }
-        val removed = ForgeClient(expiring(), transport, storage)
-        assertFailsWith<ForgeSessionError.SignedOut> { removed.currentCredential() }
+        val client = ForgeClient(expiring(), transport, storage)
+        assertFailsWith<ForgeSessionError.SignedOut> { client.currentCredential() }
         assertEquals(0, sends.get())
         storage.saved = expiring()
-        assertFailsWith<ForgeSessionError.SignedOut> { removed.currentCredential() }
-        val client = ForgeClient(expiring(), transport, storage)
         assertFailsWith<java.io.IOException> { client.currentCredential() }
         assertTrue(checkNotNull(storage.saved).refreshToken == expiring().refreshToken)
         assertEquals(1, sends.get())
@@ -459,6 +461,49 @@ class ContractFixtureTest {
         val restart = ForgeClient(restored, transport, storage)
         assertTrue(withTimeout(2_000) { restart.currentCredential() }.refreshToken == "fixture-grant-2")
         assertEquals(2, count.get())
+    }
+
+    @Test
+    fun staleForeignCheckoutKeepsValidAccessUntilTheOwnerSaves() = runBlocking {
+        val original = valid(45)
+        val marker = original.copy(refreshInProgress = "other", refreshStartedAt = Instant.now().minusSeconds(31).toString())
+        val storage = SessionStore(marker)
+        val count = AtomicInteger()
+        val client = ForgeClient(original, http(gitboy) { _, _ ->
+            count.incrementAndGet()
+            error("Unexpected exchange")
+        }, storage)
+        assertEquals(marker, client.currentCredential())
+        assertEquals(marker, storage.saved)
+        val newer = valid().copy(token = "new-access", refreshToken = "new-grant")
+        storage.replace(marker, newer)
+        assertEquals(newer, client.currentCredential())
+        assertEquals(0, count.get())
+    }
+
+    @Test
+    fun refusedGrantIsNotRepeatedAfterLockedVerification() = runBlocking {
+        val refusal = fixture("gitboy/oauth-invalid-grant").response
+        for (replaced in listOf(false, true)) {
+            val original = valid(45)
+            val storage = SessionStore(original)
+            val count = AtomicInteger()
+            val client = ForgeClient(original, http(gitboy) { _, response ->
+                count.incrementAndGet()
+                storage.locked = true
+                response.code(refusal.status).body(refusal.body.toString().toResponseBody()).build()
+            }, storage)
+            assertTrue(client.currentCredential().token == original.token)
+            if (replaced) {
+                val newer = valid().copy(token = "new-access", refreshToken = "new-grant")
+                storage.saved = newer
+                assertEquals(newer, client.currentCredential())
+            } else {
+                assertFailsWith<ForgeSessionError.RefreshRefused> { client.currentCredential() }
+                assertNull(storage.saved)
+            }
+            assertEquals(1, count.get())
+        }
     }
 
     @Test
@@ -613,7 +658,7 @@ class ContractFixtureTest {
                 .body(fixture("gitboy/oauth-refresh").response.body.toString().toResponseBody()).build()
         }.build())
         assertFailsWith<java.net.SocketTimeoutException> {
-            transport.exchange(emptyMap(), ForgeCredential.Source.authorizationCode,
+            transport.exchange(emptyMap(), ForgeCredential.Source.deviceFlow,
                 started = System.nanoTime() - TimeUnit.SECONDS.toNanos(21))
         }
         assertEquals(0, count.get())
@@ -723,6 +768,12 @@ class ContractFixtureTest {
         assertEquals(expiry, withTimeout(2_000) { warning.await() })
         client.close()
     }
+
+    @kotlinx.serialization.Serializable
+    private enum class LegacySource { personalToken, deviceFlow }
+
+    @kotlinx.serialization.Serializable
+    private data class LegacyCredential(val source: LegacySource)
 
     private class SessionStore(@Volatile var saved: ForgeCredential?) : ForgeCredentialStore {
         val reads = AtomicInteger()

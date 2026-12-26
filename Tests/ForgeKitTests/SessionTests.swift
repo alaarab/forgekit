@@ -81,6 +81,13 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requests.count, 1)
         let credential = try await browser.complete(callback: callback)
         XCTAssertNotNil(credential.refreshToken)
+        struct LegacyCredential: Decodable {
+            enum Source: String, Decodable { case pastedToken, deviceFlow }
+            let source: Source
+        }
+        let stored = try JSONEncoder().encode(credential)
+        let legacy = try JSONDecoder().decode(LegacyCredential.self, from: stored)
+        XCTAssertEqual(legacy.source, .deviceFlow)
         let sent = try Self.fields(1)
         XCTAssertEqual(sent["grant_type"], "authorization_code")
         XCTAssertTrue(sent["code"] == "example")
@@ -226,14 +233,13 @@ final class SessionTests: XCTestCase {
 
     func testMissingCheckoutNeverSendsAndLostResponseRetriesAfterDelay() async throws {
         let store = ForgeInMemoryCredentialStore()
-        let removed = Self.client(store: store)
+        let client = Self.client(store: store)
         do {
-            _ = try await removed.currentCredential()
-            XCTFail("Expected external sign-out")
+            _ = try await client.currentCredential()
+            XCTFail("Expected a missing initial save")
         } catch ForgeError.notSignedIn {}
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
         try store.save(Self.original, for: ForgeAccountID(Self.original))
-        let client = Self.client(store: store)
         StubURLProtocol.fail("POST /api/v1/auth/oauth/token", with: .networkConnectionLost)
         try Fixture.stub("gitboy/oauth-refresh")
         do {
@@ -294,6 +300,51 @@ final class SessionTests: XCTestCase {
         let rotated = try await restart.currentCredential()
         XCTAssertTrue(rotated.refreshToken == "fixture-grant-2")
         XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    func testStaleForeignCheckoutKeepsValidAccessUntilTheOwnerSaves() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let original = Self.valid(45)
+        let account = ForgeAccountID(original)
+        let marker = original.checkingOutGrant(owner: UUID(), at: Date().addingTimeInterval(-31))
+        try store.save(marker, for: account)
+        let client = GitboyClient(credential: original, store: store, session: StubURLProtocol.session())
+        let usable = try await client.currentCredential()
+        XCTAssertEqual(usable, marker)
+        XCTAssertEqual(store.credential(for: account), .found(marker))
+        let newer = Self.valid(rotated: true)
+        try store.replace(marker, with: newer)
+        let adopted = try await client.currentCredential()
+        XCTAssertEqual(adopted, newer)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    func testRefusedGrantIsNotRepeatedAfterLockedVerification() async throws {
+        let refusal = try Fixture.load("gitboy/oauth-invalid-grant").data
+        for replaced in [false, true] {
+            StubURLProtocol.reset()
+            let store = FailingStore(failFirstRotation: false)
+            let original = Self.valid(45)
+            try store.save(original)
+            StubURLProtocol.stub("auth/oauth/token", status: 400, body: String(decoding: refusal, as: UTF8.self),
+                                 beforeResponse: { store.lockNextRead() })
+            let client = GitboyClient(credential: original, store: store, session: StubURLProtocol.session())
+            let usable = try await client.currentCredential()
+            XCTAssertTrue(usable.token == original.token)
+            if replaced {
+                let newer = Self.valid(rotated: true)
+                try store.save(newer)
+                let adopted = try await client.currentCredential()
+                XCTAssertEqual(adopted, newer)
+            } else {
+                do {
+                    _ = try await client.currentCredential()
+                    XCTFail("Reused the refused grant")
+                } catch ForgeSessionError.refreshRefused {}
+                XCTAssertEqual(store.read(.testGitboy), .missing)
+            }
+            XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        }
     }
 
     func testForeignWriterAndStaleRefusalUseTheSavedPair() async throws {
@@ -406,7 +457,7 @@ final class SessionTests: XCTestCase {
         let transport = GitboyTransport(host: .testGitboy, session: StubURLProtocol.session())
         do {
             let deadline = ContinuousClock().now.advanced(by: .milliseconds(200))
-            _ = try await transport.exchange([:], source: .authorizationCode, deadline: deadline)
+            _ = try await transport.exchange([:], source: .deviceFlow, deadline: deadline)
             XCTFail("Accepted an incomplete response")
         } catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
         XCTAssertEqual(StubURLProtocol.requests.count, 1)
@@ -493,9 +544,14 @@ final class SessionTests: XCTestCase {
         let store = ForgeInMemoryCredentialStore()
         let first = Self.valid()
         let account = ForgeAccountID(first)
-        try store.save(first, for: account)
         let client = GitboyClient(credential: first, store: store, session: StubURLProtocol.session())
-        _ = try await client.currentCredential()
+        do {
+            _ = try await client.currentCredential()
+            XCTFail("Used a credential before its initial save")
+        } catch ForgeError.notSignedIn {}
+        try store.save(first, for: account)
+        let initial = try await client.currentCredential()
+        XCTAssertEqual(initial, first)
         let next = Self.valid(rotated: true)
         try store.save(next, for: account)
         let result = try await client.currentCredential()
@@ -644,11 +700,13 @@ final class SessionTests: XCTestCase {
 
 private final class FailingStore: ForgeCredentialStoring, @unchecked Sendable {
     private let lock = NSLock()
-    private var fail = true
+    private var fail: Bool
     private var unverified = false
     private var locked = false
     private var reads = 0
     var readCount: Int { lock.withLock { reads } }
+
+    init(failFirstRotation: Bool = true) { fail = failFirstRotation }
 
     func lockNextRead() { lock.withLock { locked = true } }
     func failVerification() { lock.withLock { unverified = true } }

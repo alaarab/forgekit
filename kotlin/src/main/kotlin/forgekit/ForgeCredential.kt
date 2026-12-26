@@ -38,7 +38,7 @@ data class ForgeCredential(
     val serverExpiresAt: String? = null,
 ) {
     @Serializable
-    enum class Source { personalToken, deviceFlow, authorizationCode }
+    enum class Source { personalToken, deviceFlow }
 
     fun isExpired(at: Instant = Instant.now()): Boolean = expiresAt.instant()?.let { it <= at } ?: false
 
