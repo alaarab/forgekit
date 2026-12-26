@@ -129,6 +129,12 @@ async function main() {
   }
   const token = args["--token"] ?? process.env.GITBOY_CONTRACT_TOKEN;
   if (selfTest) negativeControls();
+  if (selfTest && directory === defaultFixtures) {
+    const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8");
+    const upgrades = changelog.split(/^### Upgrading.*$/m).slice(1).map((part) => part.split(/^##/m)[0]);
+    assert.ok(upgrades.some((notes) => notes.includes("ForgeRunnerScope.global") && /exhaustive/i.test(notes)),
+      "The runner scope addition needs an upgrade note for exhaustive switches");
+  }
   const names = (await readdir(directory)).filter((name) => name.endsWith(".json")).sort();
   let checked = 0;
   let failures = 0;

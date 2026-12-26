@@ -1,10 +1,12 @@
 import Foundation
 
 /// Where a runner fleet is registered. gitboy scopes a runner to one person,
-/// an organization or a repository; GitHub only ever answers the last two.
+/// an organization, a repository or the instance. GitHub lists org and repo runners.
 public enum ForgeRunnerScope: Codable, Hashable, Sendable {
     /// gitboy: the signed-in user's own runners (/api/v1/user/runners).
     case mine
+    /// Instance runners visible in the combined gitboy fleet. Read-only here.
+    case global
     case repo(owner: String, name: String)
     case org(String)
 }
@@ -74,6 +76,9 @@ public struct ForgeRunnerLoad: Codable, Hashable, Sendable {
 public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
     public let host: ForgeHost
     public let scope: ForgeRunnerScope
+    /// An account name in the org scope whose user or organization kind
+    /// the server did not identify. Fetch its own list before editing.
+    public let unverifiedAccount: String?
     public let runnerID: String
     public let name: String
     public let labels: [String]
@@ -82,6 +87,8 @@ public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
     public let isOnline: Bool
     /// gitboy: status == "paused"; GitHub: always false.
     public let isPaused: Bool
+    /// The server's session readiness for this caller, when reported.
+    public let canStartSession: Bool?
     public let isBusy: Bool
     public let lastSeenAt: Date?
     public let version: String?
@@ -107,14 +114,17 @@ public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
                 lastSeenAt: Date?, version: String?, os: String?, capacity: Int?,
                 isEphemeral: Bool, currentJobs: [ForgeRunnerJob],
                 load: ForgeRunnerLoad? = nil, loadReportedAt: Date? = nil,
-                loadScore: Double? = nil, placementScore: Double? = nil, holdReason: String? = nil) {
+                loadScore: Double? = nil, placementScore: Double? = nil, holdReason: String? = nil,
+                canStartSession: Bool? = nil, unverifiedAccount: String? = nil) {
         self.host = host
         self.scope = scope
+        self.unverifiedAccount = unverifiedAccount
         self.runnerID = runnerID
         self.name = name
         self.labels = labels
         self.isOnline = isOnline
         self.isPaused = isPaused
+        self.canStartSession = canStartSession
         self.isBusy = isBusy
         self.lastSeenAt = lastSeenAt
         self.version = version
@@ -127,5 +137,39 @@ public struct ForgeRunner: Codable, Hashable, Sendable, Identifiable {
         self.loadScore = loadScore
         self.placementScore = placementScore
         self.holdReason = holdReason
+    }
+}
+
+public extension Forge {
+    func runnerFleet() async throws -> [ForgeRunner] {
+        try await runnerFleet(fallbackScopes: [.mine])
+    }
+
+    func runnerFleet(fallbackScopes: [ForgeRunnerScope]) async throws -> [ForgeRunner] {
+        var rows: [ForgeRunner] = []
+        for scope in fallbackScopes {
+            rows.append(contentsOf: try await runners(scope))
+        }
+        return ForgeRunner.uniqueRegistrations(rows)
+    }
+}
+
+extension ForgeRunner {
+    /// Keep the first display position, but prefer a direct registration over
+    /// an account runner inherited by a repository.
+    static func uniqueRegistrations(_ rows: [ForgeRunner]) -> [ForgeRunner] {
+        var result: [ForgeRunner] = []
+        var positions: [String: Int] = [:]
+        for row in rows {
+            if let index = positions[row.id] {
+                if row.scope == .global || (result[index].unverifiedAccount != nil && row.unverifiedAccount == nil) {
+                    result[index] = row
+                }
+            } else {
+                positions[row.id] = result.count
+                result.append(row)
+            }
+        }
+        return result
     }
 }

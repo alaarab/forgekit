@@ -1,0 +1,42 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pipelines/8"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "iid": 8,
+      "sha": "head-sha",
+      "ref": "refs/heads/main",
+      "status": "success",
+      "jobs": [
+        {
+          "id": "job-1",
+          "pipeline_id": "pipeline-8",
+          "name": "test",
+          "stage": "test",
+          "attempt": 1,
+          "status": "success",
+          "allow_failure": false,
+          "html_url": "https://gitboy.example.com/octo/app/pipelines/8?job=job-1"
+        }
+      ],
+      "stages": [
+        "test"
+      ]
+    }
+  },
+  "expected": {
+    "canRerunAll": true,
+    "canRetryFailed": false,
+    "canCancel": false
+  },
+  "required": [
+    "$.iid",
+    "$.status",
+    "$.jobs[*].id",
+    "$.jobs[*].status"
+  ],
+  "live": false
+}

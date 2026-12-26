@@ -204,6 +204,122 @@ extension ForgeRunsTests {
                        "https://gitboy.example.com/api/v1/repos/octo/app/pipelines/7/cancel")
     }
 
+    func testRerunRequiresSupportAndFinishedJobs() async throws {
+        try Fixture.stub("gitboy/rerun-support")
+        try Fixture.stub("gitboy/pipeline-finished")
+        try Fixture.stub("gitboy/pipeline")
+        try Fixture.stub("gitboy/pipeline-rerun")
+        let client = makeGitboy()
+        let before = try await client.run(in: gitboyRepo(), id: "8")
+        XCTAssertFalse(before.canRerunAll)
+        let supported = try await client.checkRerunSupport(in: gitboyRepo())
+        XCTAssertTrue(supported)
+        XCTAssertTrue(client.capabilities.contains(.rerunWholeRun))
+        let unfinished = try await client.run(in: gitboyRepo(), id: "7")
+        XCTAssertFalse(unfinished.canRerunAll)
+        let detail = try await client.run(in: gitboyRepo(), id: "8")
+        XCTAssertTrue(detail.canRerunAll)
+        try await client.perform(.rerunAll, on: detail.run)
+        XCTAssertEqual(StubURLProtocol.requests.last?.method, "POST")
+        XCTAssertTrue(StubURLProtocol.requests.last?.url.hasSuffix("/pipelines/8/rerun") == true)
+        XCTAssertEqual(StubURLProtocol.bodies.last, "")
+        XCTAssertEqual(StubURLProtocol.requests.filter {
+            $0.method == "POST" && $0.url.hasSuffix("/pipelines/8/rerun")
+        }.count, 1)
+        await client.setToken(nil)
+        XCTAssertFalse(client.capabilities.contains(.rerunWholeRun))
+    }
+
+    func testMissingRerunRouteAndConflictNeverRetryJobs() async throws {
+        try Fixture.stub("gitboy/rerun-legacy")
+        let client = makeGitboy()
+        let supported = try await client.checkRerunSupport(in: gitboyRepo())
+        XCTAssertFalse(supported)
+        XCTAssertFalse(client.capabilities.contains(.rerunWholeRun))
+        do {
+            try await client.perform(.rerunAll, on: makeRun())
+            XCTFail("An older server cannot rerun")
+        } catch ForgeError.server(status: 0, message: _) { }
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+
+        StubURLProtocol.reset()
+        try Fixture.stub("gitboy/rerun-support")
+        StubURLProtocol.stub("pipelines/7/rerun", status: 409, body: #"{"error":"Pipeline has not finished","code":"conflict"}"#)
+        try await client.checkRerunSupport(in: gitboyRepo())
+        do {
+            try await client.perform(.rerunAll, on: makeRun())
+            XCTFail("Expected a conflict")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .conflict("Pipeline has not finished"))
+        }
+        XCTAssertTrue(client.capabilities.contains(.rerunWholeRun))
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    func testRerunCheckRequiresValidationAndDistinguishesMissingPipeline() async throws {
+        let client: any Forge = makeGitboy()
+        StubURLProtocol.stub("pipelines/0/rerun", status: 403,
+                             body: #"{"error":"Token requires write:repo","code":"token_scope_required"}"#)
+        do {
+            _ = try await client.checkRerunSupport(in: gitboyRepo())
+            XCTFail("Expected a scope error")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .missingScope("write:repo"))
+        }
+        XCTAssertFalse(client.capabilities.contains(.rerunWholeRun))
+
+        try Fixture.stub("gitboy/rerun-support")
+        try await client.checkRerunSupport(in: gitboyRepo())
+        StubURLProtocol.stub("pipelines/7/rerun", status: 404,
+                             body: #"{"error":"Pipeline not found","code":"not_found"}"#)
+        StubURLProtocol.stub("pipelines/7/rerun", status: 404,
+                             body: #"{"error":"Not found","code":"not_found"}"#)
+        do {
+            try await client.perform(.rerunAll, on: makeRun())
+            XCTFail("Expected a missing pipeline")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .notFound)
+        }
+        XCTAssertTrue(client.capabilities.contains(.rerunWholeRun))
+        do {
+            try await client.perform(.rerunAll, on: makeRun())
+            XCTFail("Expected a missing pipeline even for a generic 404")
+        } catch {
+            XCTAssertEqual(error as? ForgeError, .notFound)
+        }
+        XCTAssertTrue(client.capabilities.contains(.rerunWholeRun))
+        XCTAssertEqual(StubURLProtocol.requests.count, 4)
+        StubURLProtocol.stub(method: "POST", path: "/api/v1/repos/octo/app/pipelines/7/rerun",
+                             status: 405, body: "{}")
+        do {
+            try await client.perform(.rerunAll, on: makeRun())
+            XCTFail("Expected an unsupported method")
+        } catch ForgeError.server(status: 0, message: _) { }
+        XCTAssertFalse(client.capabilities.contains(.rerunWholeRun))
+        XCTAssertEqual(StubURLProtocol.requests.count, 5)
+    }
+
+    func testRerunCheckRemembersSupportAcrossRepository404Until405() async throws {
+        let client = makeGitboy()
+        let other = ForgeRepo(host: .testGitboy, owner: "octo", name: "other", description: nil,
+                              isPrivate: false, defaultBranch: "main", isArchived: false,
+                              updatedAt: nil, webURL: ForgeHost.testGitboy.webBase)
+        try Fixture.stub("gitboy/rerun-support")
+        try Fixture.stub("gitboy/pipeline-finished")
+        StubURLProtocol.stub("other/pipelines/0/rerun", status: 404, body: #"{"error":"Not found"}"#)
+        StubURLProtocol.stub("other/pipelines/0/rerun", status: 405)
+        let supported = try await client.checkRerunSupport(in: gitboyRepo())
+        XCTAssertTrue(supported)
+        let unavailable = try await client.checkRerunSupport(in: other)
+        XCTAssertFalse(unavailable)
+        XCTAssertTrue(client.capabilities.contains(.rerunWholeRun))
+        let detail = try await client.run(in: gitboyRepo(), id: "8")
+        XCTAssertTrue(detail.canRerunAll)
+        let unsupported = try await client.checkRerunSupport(in: other)
+        XCTAssertFalse(unsupported)
+        XCTAssertFalse(client.capabilities.contains(.rerunWholeRun))
+    }
+
     func testGitboyRerunAllIsUnsupported() async {
         do {
             try await makeGitboy().perform(.rerunAll, on: makeRun())
