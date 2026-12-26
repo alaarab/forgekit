@@ -1,0 +1,26 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/auth/oauth/authorize"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "user_code": "BCDF-GHJK",
+      "verification_uri": "https://gitboy.example.com/device",
+      "verification_uri_complete": "https://gitboy.example.com/device?code=BCDF-GHJK",
+      "expires_in": 600
+    }
+  },
+  "expected": {
+    "userCode": "BCDF-GHJK",
+    "approvalURL": "https://gitboy.example.com/device?code=BCDF-GHJK",
+    "expiresIn": 600
+  },
+  "required": [
+    "$.user_code",
+    "$.verification_uri",
+    "$.verification_uri_complete",
+    "$.expires_in"
+  ]
+}

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 extension GitboyClient {
     public func tree(in repo: ForgeRepo, ref: String?, path: String) async throws -> [ForgeTreeEntry] {
@@ -22,14 +25,11 @@ extension GitboyClient {
     public func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent? {
         guard repo.host == host else { throw ForgeError.invalidHost }
         let cap = ForgeFileContent.defaultMaxBytes
-        let response: ForgeBoundedResponse
-        do {
-            // The server caps the README itself at 1 MiB. A JSON control character can take six bytes.
-            response = try await transport.sendBounded(Self.repoPath(repo) + "/readme", query: codeQuery(ref: ref),
-                                                       bearer: authorization(), limit: cap * 6 + 32 * 1024)
-        } catch ForgeError.notFound {
-            return nil
-        }
+        let bearer = try authorization()
+        // Only the resource response can establish that the README is missing.
+        let response = try await transport.sendBounded(Self.repoPath(repo) + "/readme", query: codeQuery(ref: ref),
+                                                       bearer: bearer, limit: cap * 6 + 32 * 1024, allowMissing: true)
+        if response.http.statusCode == 404 { return nil }
         guard !response.isTruncated else { throw ForgeError.invalidResponse }
         let blob = try decodeCode(GitboyReadme.self, from: response.data)
         guard (0...cap).contains(blob.size) else { throw ForgeError.invalidResponse }

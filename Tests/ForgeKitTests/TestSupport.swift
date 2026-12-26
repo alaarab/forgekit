@@ -13,8 +13,8 @@ final class StubURLProtocol: URLProtocol {
         let body: String
         var redirect: Bool = false
         var completes: Bool = true
-        var failure: URLError.Code?
         var beforeResponse: (@Sendable () -> Void)?
+        var failure: URLError.Code?
     }
 
     private static let lock = NSLock()
@@ -66,9 +66,10 @@ final class StubURLProtocol: URLProtocol {
                                                            beforeResponse: beforeResponse))
     }
 
-    static func fail(_ urlContains: String, with code: URLError.Code) {
-        lock.lock(); defer { lock.unlock() }
-        routes[urlContains, default: []].append(Stubbed(status: 0, headers: [:], body: "", failure: code))
+    static func fail(_ route: String, with code: URLError.Code) {
+        lock.lock()
+        defer { lock.unlock() }
+        routes[route, default: []].append(Stubbed(status: 0, headers: [:], body: "", failure: code))
     }
 
     static func stub(method: String, path: String, status: Int, body: String) {

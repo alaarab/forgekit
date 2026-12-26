@@ -69,6 +69,31 @@ final class ForgeIssueTriageTests: XCTestCase {
         ])
     }
 
+    func testLabelWriteUsesTheGenerationThatRenewedDuringLookup() async throws {
+        let client = GitboyClient(credential: SessionTests.valid(), session: StubURLProtocol.session())
+        try Fixture.stub("gitboy/oauth-refresh")
+        StubURLProtocol.stub(gitboyBase + "/labels", status: 401)
+        StubURLProtocol.stub(gitboyBase + "/labels", status: 200, body: """
+        [{"id":"\(bugID)","name":"bug","color":"#d73a4a"}]
+        """)
+        StubURLProtocol.stub(gitboyBase + "/issues/13/labels", status: 200,
+                             body: #"{"index":13,"state":"open","labels":[]}"#)
+        _ = try await client.setLabels(["bug"], on: makeIssue(host: .testGitboy))
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET", "POST", "GET", "PUT"])
+        XCTAssertTrue(StubURLProtocol.headers.suffix(2).allSatisfy { $0["Authorization"] == "Bearer fixture-access-2" })
+    }
+
+    func testOperationCannotFollowAnAccountSwitch() async throws {
+        let client = GitboyClient(credential: SessionTests.valid(), session: StubURLProtocol.session())
+        let operation = try await client.authorization()
+        await client.setToken("another-account")
+        do {
+            _ = try await operation.resolve()
+            XCTFail("The previous operation acquired the new account")
+        } catch ForgeError.notSignedIn {}
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
     func testGitboyClearsLabelsAndAssignees() async throws {
         let forge: any Forge = GitboyClient(host: .testGitboy, token: "test-token",
                                             session: StubURLProtocol.session())

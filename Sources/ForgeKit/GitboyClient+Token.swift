@@ -44,11 +44,12 @@ extension GitboyClient {
     /// token's scopes. The list itself needs `read:user`.
     public func tokenInfo() async throws -> ForgeTokenInfo? {
         let bearer = try authorization()
-        let (data, _) = try await transport.send("user/tokens", bearer: bearer)
+        let (data, _, token) = try await transport.sendWithToken("user/tokens", bearer: bearer)
         guard let page = try? JSONDecoder().decode(GitboyPage<GitboyTokenDTO>.self, from: data) else {
             throw ForgeError.invalidResponse
         }
-        let suffix = String(bearer.suffix(8))
+        guard let token else { throw ForgeError.notSignedIn }
+        let suffix = String(token.suffix(8))
         let matches = page.items.filter { $0.lastEight == suffix }
         guard matches.count == 1, let match = matches.first else { return nil }
         return ForgeTokenInfo(name: GitboyRunnerMapping.nonEmpty(match.name),

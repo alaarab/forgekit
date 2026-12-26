@@ -493,13 +493,15 @@ extension GitboyClient {
             if let rows = try await reviewRows(path, session: session) {
                 dto.reviews = rows
             }
+        } catch let error as ForgeSessionError {
+            throw error
         } catch {
             try checkSession(session)
             guard dto.reviews != nil, !(error is CancellationError),
                   (error as? URLError)?.code != .cancelled else { throw error }
         }
         try checkSession(session)
-        let checks = await forgeChecks(dto, repo: repo, session: session)
+        let checks = try await forgeChecks(dto, repo: repo, session: session)
         try checkSession(session)
         return ForgePullRequestDetail(
             pull: pull,
@@ -556,7 +558,7 @@ extension GitboyClient {
     /// The pull request's target commit, read for a rebase merge that must pin
     /// it. Refuse to post if the target cannot be established.
     private func targetSHA(_ pull: ForgePullRequest, repoPath: String,
-                           bearer: String) async throws -> String {
+                           bearer: GitboyBearer) async throws -> String {
         let (detail, _) = try await transport.send("\(repoPath)/pulls/\(pull.number)", bearer: bearer)
         let baseSHA = ((try? JSONSerialization.jsonObject(with: detail)) as? [String: Any])?["base_sha"] as? String
         guard let baseSHA, !baseSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -694,8 +696,8 @@ extension GitboyClient {
 extension GitboyClient {
     /// The head commit's pipeline jobs, newest attempt of each, failing first;
     /// commit statuses when there is no pipeline to read jobs from.
-    func forgeChecks(_ dto: GitboyPullDTO, repo: ForgeRepo, session: UUID) async -> [ForgeCheck] {
-        let jobs = await pipelineChecks(dto, repo: repo, session: session)
+    func forgeChecks(_ dto: GitboyPullDTO, repo: ForgeRepo, session: UUID) async throws -> [ForgeCheck] {
+        let jobs = try await pipelineChecks(dto, repo: repo, session: session)
         let checks: [ForgeCheck] = jobs.isEmpty ? statusChecks(dto) : jobs
         let sorted = checks.sorted(by: { lhs, rhs in
             if lhs.state == rhs.state { return lhs.name < rhs.name }
@@ -705,7 +707,7 @@ extension GitboyClient {
     }
 
     private func pipelineChecks(_ dto: GitboyPullDTO, repo: ForgeRepo,
-                                session: UUID) async -> [ForgeCheck] {
+                                session: UUID) async throws -> [ForgeCheck] {
         let sha = dto.headSHA ?? ""
         let branch = dto.headBranch ?? ""
         guard !sha.isEmpty, !branch.isEmpty else { return [] }
@@ -718,7 +720,7 @@ extension GitboyClient {
         let pipelinePath = base + "/pipelines"
         // A repo without CI, or a token that may not read it, simply has no
         // jobs to show: that must not fail the pull request itself.
-        guard let listData = try? await sessionData(pipelinePath, query: query, session: session),
+        guard let listData = try await optionalSessionData(pipelinePath, query: query, session: session),
               let page = try? JSONDecoder().decode(GitboyPage<GitboyPipelineDTO>.self, from: listData),
               // An older gitboy ignores the sha filter; pick this commit's newest run.
               let pipeline = page.items
@@ -726,7 +728,7 @@ extension GitboyClient {
                 .sorted(by: { ($0.iid ?? 0) > ($1.iid ?? 0) })
                 .first,
               let iid = pipeline.iid else { return [] }
-        guard let detailData = try? await sessionData("\(pipelinePath)/\(iid)", session: session),
+        guard let detailData = try await optionalSessionData("\(pipelinePath)/\(iid)", session: session),
               let pipelineDetail = try? JSONDecoder().decode(GitboyPipelineDetailDTO.self, from: detailData) else {
             return []
         }

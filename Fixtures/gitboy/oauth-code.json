@@ -1,0 +1,49 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/auth/oauth/token"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "access_token": "fixture-access-1",
+      "token_type": "Bearer",
+      "scope": "read:user read:repo",
+      "expires_at": "2099-01-01T01:00:00Z",
+      "setup": false,
+      "user": {
+        "username": "octo"
+      },
+      "expires_in": 3600,
+      "refresh_token": "fixture-grant-1",
+      "refresh_expires_at": "2099-04-01T00:00:00Z"
+    }
+  },
+  "expected": {
+    "scopes": [
+      "read:user",
+      "read:repo"
+    ],
+    "user": {
+      "login": "octo"
+    },
+    "serverExpiresAt": "2099-01-01T01:00:00Z",
+    "refreshExpiresAt": "2099-04-01T00:00:00Z",
+    "source": "deviceFlow"
+  },
+  "required": [
+    "$.access_token",
+    "$.token_type",
+    "$.scope",
+    "$.expires_at",
+    "$.setup",
+    "$.user.username",
+    "$.expires_in",
+    "$.refresh_token",
+    "$.refresh_expires_at"
+  ],
+  "match": [
+    "$.token_type",
+    "$.setup"
+  ]
+}

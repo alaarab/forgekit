@@ -4,6 +4,12 @@
 
 ### Added
 
+- Swift and Kotlin credentials report approaching expiry. gitboy clients
+  share automatic refreshes and save rotating grants with the account.
+  Clients detect sign-out from a shared store. Swift live logs and pipeline
+  watches can resume after a token rotation.
+- Sign in to gitboy in the system browser with PKCE and a custom-scheme
+  callback. Older instances keep device sign-in.
 - Swift and Kotlin read gitboy's session readiness and list the combined
   runner fleet with a read-only token.
 - Check gitboy support for whole-pipeline reruns and start new attempts of

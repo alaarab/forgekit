@@ -138,7 +138,7 @@ private struct KeychainCredentialItems: CredentialItems {
             let data = attributes[kSecAttrGeneric as String] as? Data
             guard data != Self.retired else { return nil }
             let priority = data.flatMap { String(data: $0, encoding: .utf8) }.flatMap { UInt64($0) } ?? 0
-            return CredentialItem(key: key, priority: priority)
+            return CredentialItem(key: key, priority: priority, revision: attributes[kSecAttrComment as String] as? String)
         }
     }
 
@@ -167,10 +167,18 @@ private struct KeychainCredentialItems: CredentialItems {
     func update(_ item: CredentialItem, credential: ForgeCredential?,
                 accessibility: ForgeKeychainAccessibility) throws -> Bool {
         let attributes = try values(for: item, credential: credential, accessibility: accessibility)
-        let status = keychain.update(itemQuery(item.key), attributes: attributes)
+        var query = itemQuery(item.key)
+        if let revision = item.revision { query[kSecAttrComment as String] = revision }
+        let status = keychain.update(query, attributes: attributes)
         if status == errSecItemNotFound { return false }
         try check(status, operation: "save")
         return true
+    }
+
+    func delete(_ item: CredentialItem) throws {
+        var query = itemQuery(item.key)
+        if let revision = item.revision { query[kSecAttrComment as String] = revision }
+        try check(keychain.delete(query), operation: "delete")
     }
 
     func delete(_ key: String) throws {
@@ -181,6 +189,7 @@ private struct KeychainCredentialItems: CredentialItems {
     private func values(for item: CredentialItem, credential: ForgeCredential?,
                         accessibility: ForgeKeychainAccessibility) throws -> [String: Any] {
         var attributes: [String: Any] = [kSecAttrGeneric as String: Data(String(item.priority).utf8)]
+        attributes[kSecAttrComment as String] = UUID().uuidString
         if let credential {
             attributes[kSecValueData as String] = try JSONEncoder().encode(credential)
             switch accessibility {
@@ -300,6 +309,11 @@ private struct MigratingKeychainItems: CredentialItems {
                 store.retire(account.host.id)
             }
         }
+    }
+
+    func delete(_ item: CredentialItem) throws {
+        try source.delete(item.key)
+        try destination.delete(item)
     }
 
     func delete(_ key: String) throws {
