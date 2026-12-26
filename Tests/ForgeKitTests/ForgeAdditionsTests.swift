@@ -111,6 +111,15 @@ extension ForgeAdditionsTests {
         XCTAssertTrue(StubURLProtocol.requests.isEmpty, "Nothing is sent without a token")
     }
 
+    func testGitHubSecondaryLimitWordingOnlyAppliesWithoutACode() throws {
+        let url = try XCTUnwrap(URL(string: "https://api.github.com/user"))
+        let http = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil))
+        let legacy = Data(#"{"message":"Secondary rate limit"}"#.utf8)
+        let coded = Data(#"{"message":"Secondary rate limit","code":"future_code"}"#.utf8)
+        XCTAssertNotNil(GitHubHTTPTransport.rateLimitError(http, data: legacy))
+        XCTAssertNil(GitHubHTTPTransport.rateLimitError(http, data: coded))
+    }
+
     func testGitHubThrottlingCarriesTheTimeToWaitUntil() async throws {
         StubURLProtocol.stub("api.github.com/user", status: 429,
                              headers: ["retry-after": "30"],
@@ -154,6 +163,125 @@ extension ForgeAdditionsTests {
 // MARK: - Pull request conversation and diff
 
 extension ForgeAdditionsTests {
+    func testCodedMergeAndReviewConflictsIgnoreTheSentence() async throws {
+        let client = makeGitboy()
+        let request = pull(.testGitboy)
+        for code in ["pr_head_changed", "pr_target_changed"] {
+            StubURLProtocol.stub("pulls/7/merge", status: 409,
+                                 body: #"{"code":"\#(code)","error":"Reload the comparison"}"#)
+        }
+        StubURLProtocol.stub("pulls/7/merge", status: 409, body: """
+        {"code":"conflict","error":"Pull request head changed","details":["Checks pending"]}
+        """)
+        let outcomes: [ForgeMergeOutcome] = [.headMoved, .headMoved, .refused(["Checks pending"])]
+        for expected in outcomes {
+            let result = try await client.merge(request, method: .merge, expectedHeadSHA: "old")
+            XCTAssertEqual(result, expected)
+        }
+
+        StubURLProtocol.stub("pulls/7/reviews", status: 409,
+                             body: #"{"code":"pr_head_changed","error":"Reload"}"#)
+        StubURLProtocol.stub("pulls/7/reviews", status: 409,
+                             body: #"{"code":"future_code","error":"Pull request head changed"}"#)
+        for message in ["The branch moved. Reload before reviewing.", "Pull request head changed"] {
+            let error = await forgeError {
+                try await client.review(request, verdict: .approve, body: "", expectedHeadSHA: "old")
+            }
+            XCTAssertEqual(error, .conflict(message))
+        }
+        StubURLProtocol.stub("pulls/7/update-branch", status: 409,
+                             body: #"{"code":"pr_head_changed","error":"Reload"}"#)
+        let moved = await forgeError { try await client.updateBranch(of: request, expectedHeadSHA: "old") }
+        XCTAssertEqual(moved, .conflict("The branch moved. Reload and try again."))
+        StubURLProtocol.stub("pulls/7/auto-merge", status: 409,
+                             body: #"{"code":"conflict","error":"Pull request head changed"}"#)
+        let blocked = await forgeError {
+            try await client.enableAutoMerge(request, method: .merge, expectedHeadSHA: "old")
+        }
+        XCTAssertEqual(blocked, .conflict("Pull request head changed"))
+    }
+
+    func testBlockedMergeKeepsAllElevenReasons() async throws {
+        let reasons = (1...11).map { "Required job \($0) failed" }
+        let body: [String: Any] = ["code": "conflict", "error": "Pull request cannot be merged", "details": reasons]
+        StubURLProtocol.stub("pulls/7/merge", status: 409,
+                             body: String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self))
+        let result = try await makeGitboy().merge(pull(.testGitboy), method: .merge, expectedHeadSHA: "head")
+        XCTAssertEqual(result, .refused(reasons))
+    }
+
+    func testOnlyALegacyPullNeedsTheApprovalBlockerHint() throws {
+        func decision(_ body: String) throws -> ForgeReviewDecision? {
+            try JSONDecoder().decode(GitboyPullDTO.self, from: Data(body.utf8)).forgeReviewDecision
+        }
+        XCTAssertEqual(try decision(#"{"merge_blockers":["1 approval required"]}"#), .reviewRequired)
+        XCTAssertNil(try decision(#"{"review_decision":null,"merge_blockers":["1 approval required"]}"#))
+        XCTAssertEqual(try decision(#"{"review_decision":"APPROVED","merge_blockers":["approval"]}"#), .approved)
+    }
+
+    func testCodedScopeNamesComeFromTheResponseOnEveryRoute() throws {
+        let cases = [
+            (#"{"code":"token_scope_required","required_scope":"write:ci","error":"Token requires read:repo"}"#, "write:ci"),
+            (#"{"code":"token_scope_required","error":"Token requires read:issue"}"#, "read:issue"),
+            (#"{"code":"token_scope_required","error":"Token requires a permission"}"#, ""),
+            (#"{"code":"token_scope_required","error":"Token requires read:issue extra"}"#, ""),
+            (#"{"code":"token_scope_required","error":"Token requires :issue"}"#, ""),
+            (#"{"code":"token_scope_required","error":"Denied"}"#, ""),
+        ]
+        for path in [
+            "user", "user/runners/1", "orgs/team/runners/1", "notifications/read",
+            "repos/issues/runners/issues/1/comments", "repos/issues/runners/issues/1",
+            "repos/issues/runners/pulls/1/reviews", "repos/issues/runners/issues/1/agent-sessions",
+            "repos/issues/runners/issues/1/agent-sessions/2/cancel", "repos/issues/runners/notifications",
+        ] {
+            let url = try XCTUnwrap(URL(string: "https://forge.example/api/v1/" + path))
+            let http = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil))
+            for (body, scope) in cases {
+                XCTAssertEqual(GitboyTransport.error(status: 403, headers: http, data: Data(body.utf8)),
+                               .missingScope(scope), path)
+            }
+        }
+    }
+
+    func testScopeAndDeviceCodesWinOverLegacyFields() async throws {
+        let client = makeGitboy()
+        StubURLProtocol.stub("issues/7/comments", status: 403,
+                             body: #"{"code":"token_scope_required","error":"Denied"}"#)
+        let scope = await forgeError { _ = try await client.comments(on: self.pull(.testGitboy)) }
+        XCTAssertEqual(scope, .missingScope(""))
+
+        for code in ["forbidden", "future_code"] {
+            StubURLProtocol.stub("user", status: 403,
+                                 body: #"{"code":"\#(code)","required_scope":"read:user","error":"Token requires read:user"}"#)
+        }
+        for _ in 0..<2 {
+            let error = await forgeError { _ = try await client.currentUser() }
+            XCTAssertEqual(error, .unauthorized("Token requires read:user"))
+        }
+        StubURLProtocol.stub("auth/device/token", status: 400,
+                             body: #"{"code":"access_denied","error":"authorization_pending"}"#)
+        let flow = GitboyDeviceFlow(host: .testGitboy, session: StubURLProtocol.session())
+        guard case .denied = try await flow.poll(deviceCode: "device-1") else {
+            return XCTFail("Expected the coded device refusal")
+        }
+    }
+
+    func testUnknownDeviceCodesKeepTheHTTPError() async {
+        let flow = GitboyDeviceFlow(host: .testGitboy, session: StubURLProtocol.session())
+        StubURLProtocol.stub("auth/device/token", status: 400,
+                             body: #"{"code":"validation_failed","error":"Validation failed","details":[]}"#)
+        StubURLProtocol.stub("auth/device/token", status: 400,
+                             body: #"{"code":"future_code","error":"authorization_pending","error_description":"Rejected"}"#)
+        StubURLProtocol.stub("auth/device/token", status: 400, body: #"{"error":"unknown"}"#)
+
+        let invalid = await forgeError { _ = try await flow.poll(deviceCode: "") }
+        XCTAssertEqual(invalid, .server(status: 400, message: "Validation failed"))
+        let rejected = await forgeError { _ = try await flow.poll(deviceCode: "device-1") }
+        XCTAssertEqual(rejected, .server(status: 400, message: "Rejected"))
+        let legacy = await forgeError { _ = try await flow.poll(deviceCode: "device-1") }
+        XCTAssertEqual(legacy, .invalidResponse)
+    }
+
     func testGitboyPullCommentsLeaveOutEventRows() async throws {
         try Fixture.stub("gitboy/pull-comments")
 
@@ -364,6 +492,30 @@ extension ForgeAdditionsTests {
                                                    computer: self.computer(), harness: "claude")
         }
         XCTAssertEqual(error, .conflict("You already have 3 active agent sessions"))
+    }
+
+    func testSessionLimitAndRequestThrottlingUseDistinctCodes() async {
+        let client = makeGitboy()
+        let path = "issues/12/agent-sessions"
+        StubURLProtocol.stub(path, status: 429, body: #"{"code":"agent_session_limit","error":""}"#)
+        for code in ["rate_limited", "future_code"] {
+            StubURLProtocol.stub(path, status: 429, headers: ["Retry-After": "60"],
+                                 body: #"{"code":"\#(code)","error":"You already have 3 active agent sessions"}"#)
+        }
+        func start() async -> ForgeError? {
+            await forgeError {
+                _ = try await client.startAgentSession(on: self.issue(.testGitboy),
+                                                       computer: self.computer(), harness: "claude")
+            }
+        }
+        let limit = await start()
+        XCTAssertEqual(limit, .conflict("You have reached the active session limit."))
+        for _ in 0..<2 {
+            guard case .rateLimited(let until)? = await start() else {
+                return XCTFail("Expected throttling")
+            }
+            XCTAssertNotNil(until)
+        }
     }
 
     func testStartingOnAnIssueThatAlreadyHasASessionIsAConflict() async throws {

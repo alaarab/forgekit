@@ -6,6 +6,17 @@
   "response": {
     "status": 409,
     "body": {
+      "code": "conflict",
+      "error": "Pull request cannot be merged",
+      "details": [
+        "Resolve merge conflicts",
+        "2 approval(s) required for main"
+      ]
+    }
+  },
+  "legacy": {
+    "status": 409,
+    "body": {
       "error": "Pull request cannot be merged",
       "details": [
         "Resolve merge conflicts",
@@ -21,10 +32,11 @@
     ]
   },
   "required": [
+    "$.code",
     "$.error",
     "$.details[*]"
   ],
   "match": [
-    "$.error"
+    "$.code"
   ]
 }

@@ -493,7 +493,9 @@ extension GitboyClient {
             default:
                 break
             }
-            continuation.yield(.finished(Self.runStatus(status)))
+            let result = Self.runStatus(status)
+            guard result.isTerminal else { throw ForgeError.invalidResponse }
+            continuation.yield(.finished(result))
             continuation.finish()
             return true
         }

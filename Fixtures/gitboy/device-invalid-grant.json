@@ -9,6 +9,14 @@
   "response": {
     "status": 400,
     "body": {
+      "code": "invalid_grant",
+      "error": "invalid_grant",
+      "error_description": "This device code is not valid or was already used"
+    }
+  },
+  "legacy": {
+    "status": 400,
+    "body": {
       "error": "invalid_grant",
       "error_description": "This device code is not valid or was already used"
     }
@@ -17,12 +25,13 @@
     "kind": "expired"
   },
   "required": [
+    "$.code",
     "$.error",
     "$.error_description"
   ],
   "match": [
-    "$.error",
-    "$.error_description"
+    "$.code",
+    "$.error"
   ],
   "live": true
 }

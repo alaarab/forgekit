@@ -6,6 +6,13 @@
   "response": {
     "status": 413,
     "body": {
+      "code": "payload_too_large",
+      "error": "Pull request diff exceeds 8 MiB"
+    }
+  },
+  "legacy": {
+    "status": 413,
+    "body": {
       "error": "Pull request diff exceeds 8 MiB"
     }
   },
@@ -15,10 +22,11 @@
     "message": "Pull request diff exceeds 8 MiB"
   },
   "required": [
+    "$.code",
     "$.error"
   ],
-  "live": false,
   "match": [
-    "$.error"
-  ]
+    "$.code"
+  ],
+  "live": false
 }

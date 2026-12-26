@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/issues?paginated=true&state=open&limit=50"
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "error": "Access denied",
+      "code": "forbidden"
+    }
+  },
+  "expected": {
+    "kind": "unauthorized",
+    "message": "Access denied"
+  },
+  "required": [
+    "$.code",
+    "$.error"
+  ],
+  "match": [
+    "$.code"
+  ],
+  "live": false
+}
