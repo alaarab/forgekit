@@ -26,7 +26,8 @@ final class GitboyRedirectPolicy: NSObject, URLSessionTaskDelegate, Sendable {
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let origin, let url = request.url, ForgeHTTPOrigin(url) == origin else {
+        guard task.originalRequest?.url?.path != "/api/v1/auth/oauth/token",
+              let origin, let url = request.url, ForgeHTTPOrigin(url) == origin else {
             completionHandler(nil)
             return
         }
@@ -52,6 +53,16 @@ enum GitboyURLs {
     }
 }
 
+/// An operation retains the sign-in it started with. Resolve its token at each send.
+struct GitboyBearer: Sendable {
+    let client: GitboyClient
+    let generation: UUID
+
+    func resolve(rejected: String? = nil) async throws -> String {
+        try await client.resolve(generation, rejected: rejected)
+    }
+}
+
 /// Shared request plumbing for gitboy's REST API: bearer auth, JSON accept,
 /// origin-pinned redirects, and the contract's error mapping.
 struct GitboyTransport: Sendable {
@@ -65,6 +76,26 @@ struct GitboyTransport: Sendable {
         self.redirects = GitboyRedirectPolicy(host: host)
     }
 
+    /// A 401 did not execute the request. Retry exactly once with a different bearer.
+    func perform<T>(_ request: URLRequest, bearer: GitboyBearer?,
+                    fetch: (URLRequest) async throws -> (T, HTTPURLResponse)) async throws -> (T, HTTPURLResponse, String?) {
+        var request = request
+        let token = try await bearer?.resolve()
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (value, http) = try await fetch(request)
+        if let bearer { try await bearer.client.checkGeneration(bearer.generation) }
+        if http.statusCode == 401, let bearer, let token {
+            let next = try await bearer.resolve(rejected: token)
+            if next != token {
+                request.setValue("Bearer \(next)", forHTTPHeaderField: "Authorization")
+                let (retry, answer) = try await fetch(request)
+                try await bearer.client.checkGeneration(bearer.generation)
+                return (retry, answer, next)
+            }
+        }
+        return (value, http, token)
+    }
+
     /// `validate: false` lets device-flow polling read an expected 400 body
     /// (authorization_pending, slow_down, …) instead of throwing on it.
     ///
@@ -74,10 +105,48 @@ struct GitboyTransport: Sendable {
     func send(_ path: String, method: String = "GET",
               query: [URLQueryItem] = [],
               body: Data? = nil,
-              bearer: String?,
+              bearer: GitboyBearer?,
               validate: Bool = true,
               limit: Int? = nil) async throws -> (Data, HTTPURLResponse) {
-        let request = try makeRequest(path, method: method, query: query, body: body, bearer: bearer)
+        let (data, http, _) = try await sendWithToken(path, method: method, query: query, body: body,
+                                                      bearer: bearer, validate: validate, limit: limit)
+        return (data, http)
+    }
+
+    /// Optional comments and checks can be unavailable. An account change or
+    /// failed renewal must still end the enclosing operation.
+    func optionalData(_ path: String, query: [URLQueryItem] = [], bearer: GitboyBearer) async throws -> Data? {
+        let request = try makeRequest(path, method: "GET", query: query, body: nil)
+        do {
+            let (data, http, _) = try await perform(request, bearer: bearer) { request in
+                do { return try await read(request, limit: nil) }
+                catch {
+                    try Task.checkCancellation()
+                    throw OptionalResourceUnavailable()
+                }
+            }
+            return (200..<300).contains(http.statusCode) ? data : nil
+        } catch is OptionalResourceUnavailable {
+            return nil
+        }
+    }
+
+    private struct OptionalResourceUnavailable: Error {}
+
+    func sendWithToken(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
+                       body: Data? = nil, bearer: GitboyBearer?, validate: Bool = true,
+                       limit: Int? = nil) async throws -> (Data, HTTPURLResponse, String?) {
+        let request = try makeRequest(path, method: method, query: query, body: body)
+        let (data, http, token) = try await perform(request, bearer: bearer) { request in
+            try await read(request, limit: limit)
+        }
+        if validate, !(200..<300).contains(http.statusCode) {
+            throw Self.error(status: http.statusCode, headers: http, data: data)
+        }
+        return (data, http, token)
+    }
+
+    private func read(_ request: URLRequest, limit: Int?) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         if let limit {
@@ -93,24 +162,25 @@ struct GitboyTransport: Sendable {
             (data, response) = try await session.forgeData(for: request, delegate: redirects)
         }
         guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
-        if validate, !(200..<300).contains(http.statusCode) {
-            throw Self.error(status: http.statusCode, headers: http, data: data)
-        }
         return (data, http)
     }
 
-    func sendBounded(_ path: String, query: [URLQueryItem], bearer: String,
-                     limit: Int) async throws -> ForgeBoundedResponse {
-        let request = try makeRequest(path, method: "GET", query: query, body: nil, bearer: bearer)
-        let response = try await session.forgeBoundedResponse(for: request, limit: limit, redirects: redirects)
-        guard (200..<300).contains(response.http.statusCode) else {
-            throw Self.error(status: response.http.statusCode, headers: response.http, data: response.data)
+    func sendBounded(_ path: String, query: [URLQueryItem], bearer: GitboyBearer,
+                     limit: Int, allowMissing: Bool = false, log: Bool = false) async throws -> ForgeBoundedResponse {
+        var request = try makeRequest(path, method: "GET", query: query, body: nil)
+        if log { request.setValue("text/plain", forHTTPHeaderField: "Accept") }
+        let (response, http, _) = try await perform(request, bearer: bearer) { request in
+            let result = try await session.forgeBoundedResponse(for: request, limit: limit,
+                                                               keepingTail: log, redirects: redirects)
+            return (result, result.http)
+        }
+        guard (200..<300).contains(http.statusCode) || (allowMissing && http.statusCode == 404) else {
+            throw Self.error(status: http.statusCode, headers: http, data: response.data)
         }
         return response
     }
 
-    private func makeRequest(_ path: String, method: String, query: [URLQueryItem],
-                             body: Data?, bearer: String?) throws -> URLRequest {
+    func makeRequest(_ path: String, method: String, query: [URLQueryItem], body: Data?) throws -> URLRequest {
         // Not appendingPathComponent: query strings would be percent-encoded.
         guard let base = URL(string: path, relativeTo: host.apiBase)?.absoluteURL,
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
@@ -129,9 +199,6 @@ struct GitboyTransport: Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let bearer {
-            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
-        }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -257,8 +324,20 @@ public actor GitboyClient: Forge {
     /// Internal, not private: the pulls extension in another file reads these.
     let transport: GitboyTransport
     var token: String?
+    private var signIn: GitboySession?
     nonisolated let watchers = ForgeWatchers()
     private var invalidated = false
+    private var generation = UUID()
+
+    /// Pass the store containing this account to persist rotations across launches.
+    public init(credential: ForgeCredential, store: (any ForgeCredentialStoring)? = nil,
+                session: URLSession = GitHubHTTPTransport.privateSession(),
+                onExpiry: (@Sendable (Date) -> Void)? = nil) {
+        let transport = GitboyTransport(host: credential.host, session: session)
+        self.host = credential.host
+        self.transport = transport
+        self.signIn = GitboySession(credential, transport: transport, store: store, onExpiry: onExpiry)
+    }
 
     public init(host: ForgeHost, token: String?, session: URLSession = GitHubHTTPTransport.privateSession()) {
         self.host = host
@@ -268,7 +347,11 @@ public actor GitboyClient: Forge {
 
     public func setToken(_ token: String?) {
         guard !invalidated else { return }
-        if self.token != token { watchers.signOut() }
+        if signIn != nil || self.token != token {
+            generation = UUID()
+            watchers.signOut()
+        }
+        signIn = nil
         self.token = token
     }
 
@@ -276,6 +359,8 @@ public actor GitboyClient: Forge {
     /// Later calls fail with `.notSignedIn`.
     public func invalidate() {
         invalidated = true
+        generation = UUID()
+        signIn = nil
         token = nil
         watchers.signOut()
     }
@@ -311,9 +396,53 @@ public actor GitboyClient: Forge {
         return ForgePage(items: repos, next: next)
     }
 
-    func authorization() throws -> String {
+    /// Checks the expiry and shares any renewal with pending requests.
+    public func currentCredential() async throws -> ForgeCredential {
+        if let token, !token.isEmpty {
+            return ForgeCredential(host: host, token: token, user: nil, scopes: [], expiresAt: nil, source: .pastedToken)
+        }
+        return try await credential(rejected: nil)
+    }
+
+    private func credential(rejected: String?, checkStore: Bool = false) async throws -> ForgeCredential {
         try Task.checkCancellation()
-        guard let token, !token.isEmpty else { throw ForgeError.notSignedIn }
-        return token
+        guard let signIn else { throw ForgeError.notSignedIn }
+        guard host.kind == .gitboy else { throw ForgeError.invalidHost }
+        do {
+            let result = try await signIn.credential(rejected: rejected, checkStore: checkStore)
+            try Task.checkCancellation()
+            guard self.signIn === signIn else { throw ForgeError.notSignedIn }
+            return result
+        } catch ForgeError.notSignedIn {
+            if await signIn.isSignedOut, self.signIn === signIn { invalidate() }
+            throw ForgeError.notSignedIn
+        } catch ForgeSessionError.refreshRefused {
+            if self.signIn === signIn { invalidate() }
+            throw ForgeSessionError.refreshRefused
+        }
+    }
+
+    func authorization() throws -> GitboyBearer {
+        try Task.checkCancellation()
+        guard signIn != nil || token?.isEmpty == false else { throw ForgeError.notSignedIn }
+        return GitboyBearer(client: self, generation: generation)
+    }
+
+    fileprivate func checkGeneration(_ expected: UUID) throws {
+        try Task.checkCancellation()
+        guard generation == expected else { throw ForgeError.notSignedIn }
+    }
+
+    fileprivate func resolve(_ expected: UUID, rejected: String?) async throws -> String {
+        try checkGeneration(expected)
+        if let token { return token }
+        let bearer = try await credential(rejected: rejected).token
+        guard !bearer.isEmpty, generation == expected else { throw ForgeError.notSignedIn }
+        return bearer
+    }
+
+    func rotated(_ bearer: GitboyBearer, since token: String) async throws -> Bool {
+        guard generation == bearer.generation, signIn != nil else { return false }
+        return try await credential(rejected: nil, checkStore: true).token != token
     }
 }

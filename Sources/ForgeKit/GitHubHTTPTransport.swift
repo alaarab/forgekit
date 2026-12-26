@@ -18,6 +18,9 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     private let session: URLSession
     private var token: String?
+    private var expiryWarning: ForgeExpiryWarning?
+    private var credential: ForgeCredential?
+
     private(set) var generation = UUID()
     @TaskLocal private static var operationGeneration: UUID?
     nonisolated let watchers = ForgeWatchers()
@@ -27,6 +30,17 @@ public actor GitHubHTTPTransport: GitHubTransport {
     /// ETag cache for conditional requests: an answer of 304 does not count
     /// against the REST rate limit.
     private var etags: [String: String] = [:]
+
+    public init(credential: ForgeCredential, session: URLSession = GitHubHTTPTransport.privateSession(),
+                onExpiry: (@Sendable (Date) -> Void)? = nil,
+                preflight: (@Sendable () throws -> Void)? = nil) throws {
+        guard credential.host == .github else { throw ForgeError.invalidHost }
+        self.session = session
+        self.token = credential.token
+        self.preflight = preflight
+        self.credential = credential
+        expiryWarning = ForgeExpiryWarning(credential, handler: onExpiry)
+    }
 
     public init(session: URLSession = GitHubHTTPTransport.privateSession(), token: String? = nil,
                 preflight: (@Sendable () throws -> Void)? = nil) {
@@ -49,6 +63,8 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     public func setToken(_ token: String?) {
         if self.token != token {
+            expiryWarning = nil
+            credential = nil
             generation = UUID()
             watchers.signOut()
         }
@@ -147,6 +163,7 @@ public actor GitHubHTTPTransport: GitHubTransport {
                              etagKey: String?, body: Data?) throws -> URLRequest {
         try Task.checkCancellation()
         try preflight?()
+        if let credential { expiryWarning?.check(credential) }
         if let expected = Self.operationGeneration { try checkGeneration(expected) }
         guard let token else { throw GitHubError.notAuthenticated }
         // Not appendingPathComponent — several paths carry query strings

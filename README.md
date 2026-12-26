@@ -149,6 +149,98 @@ of their individual endpoints. Pass paths such as `/user` and
 `/repos/octo/app/status?branch=main` to `batch(_:)` and check each response's
 status before decoding its JSON body.
 
+### Native sign-in and renewal
+
+Register a private reverse-DNS URL scheme in your app. Pass the exact callback
+with **one slash**, such as `com.example.mobile:/return`. Keep the sign-in
+object in memory while the system browser is open. Show the user code for
+comparison and open the approval URL on the chosen instance.
+
+```swift
+let signIn = try await flow.startSignIn(redirectURI: "com.example.mobile:/return")
+switch signIn {
+case .browser(let approval):
+    // The app supplies the browser presentation and receives the callback URL.
+    let callback = try await openBrowser(approval.approvalURL, showing: approval.userCode)
+    let credential = try await approval.complete(callback: callback)
+case .device(let code):
+    // Display code.userCode and code.verificationURI, then handle the poll result.
+    let result = try await flow.waitForAuthorization(code)
+}
+```
+
+Kotlin exposes the same flow through `GitboyDeviceFlow.startSignIn(redirectURI)`.
+For `GitboySignIn.Browser`, pass the callback string to `complete(callback)`.
+For `GitboySignIn.Device`, display its `code` and call `waitForAuthorization(code)`.
+The library generates state and an S256 PKCE challenge, checks the full
+callback address and state, and exchanges a code once. Never log callbacks,
+credentials, authorization headers, or token request and response bodies.
+
+A 404 or 405 on native authorization starts the existing device flow.
+This fallback requests renewal. Direct calls to `requestCode()` keep the
+original nonrenewable behavior. To opt in directly, use
+`let code = try await flow.requestCode(renewable: true)` in Swift or
+`val code = flow.requestCode(renewable = true)` in Kotlin. Pass the credential
+from `waitForAuthorization` to the store-backed client below. Older servers can
+return a regular token. Saved credentials without refresh fields
+still load, and the client uses their bearer token as before.
+
+Save the approved credential first and use **one client per account**. On
+relaunch, construct the client from the latest saved record. Passing only
+the access token to the Swift client discards the renewal information.
+
+```swift
+let code = try await flow.requestCode(renewable: true)
+// Display the code and open the verification URL.
+if case .authorized(let credential) = try await flow.waitForAuthorization(code) {
+    let account = ForgeAccountID(host: credential.host, login: credential.user?.login ?? "")
+    try store.save(credential, for: account)
+    let client = GitboyClient(credential: credential, store: store) { expiry in
+        // Update the app's expiry indicator on the main actor.
+    }
+    let user = try await client.currentUser()
+}
+```
+
+```kotlin
+store.save(credential)
+val client = ForgeClient(credential, store) { expiry ->
+    // Update the app's expiry indicator on the UI thread.
+}
+val user = client.currentUser()
+```
+
+Use the same credential store for initial sign-in and renewal. Omitting it
+keeps rotations in memory only. Call `close()` when retiring a Kotlin client.
+`isExpired` and `expiresSoon` treat an unknown expiry as unknown. The optional
+`onExpiry` callback reports a known access deadline one minute ahead, or
+immediately inside that window. It runs off the UI thread. GitHub also accepts
+expiry metadata through `GitHubHTTPTransport(credential:onExpiry:)` in Swift
+and `ForgeClient` in Kotlin. GitHub tokens remain caller-supplied.
+
+The first request in that minute, or after waking past expiry, renews a
+gitboy grant. Concurrent requests share the exchange. `currentCredential()`
+also checks for renewal. When present, `expires_in` sets the local deadline
+from receipt time. `serverExpiresAt` retains the server's absolute timestamp.
+A 401 with a renewable credential triggers one renewal and at most one retry
+of that request. A server refusal (`400 invalid_grant`) signs out the account
+unless another writer has already saved a newer credential.
+
+Clients check the saved account before using a cached renewable token, then
+at most once every three seconds during ordinary requests. A local store
+change, a 401 or a revoked stream prompts an immediate check. Removing the
+account ends the session. A locked store still allows a valid access token.
+
+The store marks a renewal in progress without removing the grant. The exchange
+has a 20-second deadline. Cancelling a waiter leaves the shared exchange running.
+Other clients wait up to 30 seconds for the result. An interrupted exchange can
+retry the saved grant after a short delay. If the server already rotated it,
+reuse can revoke that sign-in. Keep the client alive after a storage failure.
+It uses the valid access token and retries saving a new pair on later requests.
+Custom stores shared by multiple writers should implement atomic `replace`.
+Keychain items saved before revisions were added need an ordinary save
+before a conditional replacement or deletion can succeed.
+
 ### Saving credentials
 
 Pass a Keychain service specific to your app, and use the login verified by the

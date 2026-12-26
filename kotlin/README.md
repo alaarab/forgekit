@@ -31,18 +31,25 @@ or watch repositories.
 ```kotlin
 val host = ForgeHost.gitboy("gitboy.example.com")
 val flow = GitboyDeviceFlow(host, clientName = "My Android app")
-val code = flow.requestCode()
+val code = flow.requestCode(renewable = true)
 // Show code.userCode and open code.verificationURIComplete ?: code.verificationURI.
 when (val result = flow.waitForAuthorization(code)) {
     is GitboyDeviceFlow.PollState.Authorized -> {
         val store = AndroidKeystoreCredentialStore(context)
         store.save(result.credential)
-        val forge: Forge = ForgeClient(result.credential)
+        val forge: Forge = ForgeClient(result.credential, store)
         val repositories = forge.repos()
     }
     else -> { /* Update the sign-in UI for expiry or denial. */ }
 }
 ```
+
+Calling `requestCode()` without arguments keeps the original device grant.
+For renewable sign-in, use the same store for initial sign-in and subsequent
+rotations. On launch, read the latest saved credential and pass it and the
+store to `ForgeClient`. A 401 can retry once after renewal. If another client
+removes the saved account, `ForgeSessionError.SignedOut` ends the session.
+A temporarily unavailable store still permits requests with a valid token.
 
 For GitHub, construct a `ForgeCredential` with `ForgeHost.github` and a token
 supplied by your app. The Keystore-backed store supports multiple accounts and

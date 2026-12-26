@@ -22,7 +22,7 @@ data class GitboyDeviceCode(
 }
 
 class GitboyDeviceFlow internal constructor(
-    private val http: ForgeHttp,
+    internal val http: ForgeHttp,
     val clientName: String,
     val scopes: List<String>,
 ) {
@@ -42,9 +42,12 @@ class GitboyDeviceFlow internal constructor(
         @Serializable @SerialName("denied") data object Denied : PollState
     }
 
-    suspend fun requestCode(): GitboyDeviceCode {
+    suspend fun requestCode(): GitboyDeviceCode = requestCode(renewable = false)
+
+    suspend fun requestCode(renewable: Boolean): GitboyDeviceCode {
         val payload = buildJsonObject {
             put("client_name", clientName)
+            if (renewable) put("renewable", true)
             putJsonArray("scopes") { scopes.forEach { add(it) } }
         }
         val response = http.send(listOf("auth", "device", "code"), null, "POST", body = payload, limit = responseLimit)
@@ -72,16 +75,7 @@ class GitboyDeviceFlow internal constructor(
         }
         val response = http.send(listOf("auth", "device", "token"), null, "POST", body = payload, limit = responseLimit)
         return when (response.status) {
-            in 200..299 -> {
-                val row = response.json().obj()
-                val token = row.text("access_token")?.takeIf { it.isNotBlank() && it.none { c -> c.isWhitespace() || c.isISOControl() } }
-                    ?: throw ForgeError.InvalidResponse()
-                PollState.Authorized(ForgeCredential(
-                    http.host, token, row.obj("user")?.let { mapUser(it, http.host) },
-                    row.text("scope").orEmpty().split(' ').filter(String::isNotEmpty),
-                    row.text("expires_at").instant()?.toString(), ForgeCredential.Source.deviceFlow,
-                ))
-            }
+            in 200..299 -> PollState.Authorized(response.credential(http.host, ForgeCredential.Source.deviceFlow))
             400 -> {
                 val row = response.json().obj()
                 when (row.text("error")) {
@@ -116,6 +110,6 @@ class GitboyDeviceFlow internal constructor(
 
     companion object {
         val defaultScopes = listOf("read:user", "read:repo", "write:repo", "read:issue", "write:issue")
-        private const val responseLimit = 64L * 1024
+        internal const val responseLimit = 64L * 1024
     }
 }

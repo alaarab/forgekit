@@ -204,6 +204,38 @@ final class ForgeMultiAccountCredentialTests: XCTestCase {
         XCTAssertEqual(store.accounts(on: host), [alice])
     }
 
+    func testUnversionedKeychainItemRequiresOrdinarySaveBeforeReplacementOrDeletion() throws {
+        let keychain = TestCredentialKeychain()
+        let store = keychain.store()
+        let original = SessionTests.valid()
+        let account = ForgeAccountID(original)
+        let marker = original.checkingOutGrant(owner: UUID())
+        try store.save(original, for: account)
+        keychain.removeRevisions()
+        XCTAssertThrowsError(try store.replace(original, with: marker))
+        XCTAssertThrowsError(try store.replace(original, with: nil))
+        XCTAssertEqual(store.credential(for: account), .found(original))
+        try store.save(original, for: account)
+        try store.replace(original, with: marker)
+        try store.replace(marker, with: nil)
+        XCTAssertEqual(store.credential(for: account), .missing)
+    }
+
+    func testConcurrentKeychainUpdateCannotBeOverwrittenOrDeletedByAStaleWriter() throws {
+        let keychain = TestCredentialKeychain()
+        let store = keychain.store()
+        let original = SessionTests.valid()
+        let account = ForgeAccountID(original)
+        let newer = SessionTests.valid(rotated: true)
+        let replacements: [ForgeCredential?] = [original.checkingOutGrant(owner: UUID()), nil]
+        for replacement in replacements {
+            try store.save(original, for: account)
+            keychain.concurrentWrite = try JSONEncoder().encode(newer)
+            XCTAssertThrowsError(try store.replace(original, with: replacement))
+            XCTAssertEqual(store.credential(for: account), .found(newer))
+        }
+    }
+
     func testSharedKeychainMigratesPrivateAccountsAndPreservesTheirDefault() throws {
         let keychain = TestCredentialKeychain()
         let privateStore = keychain.store(service: "old-service", accessGroup: "team.private")
@@ -401,6 +433,7 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
 
     private static let service = "com.example.forgekit.tests.accounts"
     private var items: [Key: [String: Any]] = [:]
+    var concurrentWrite: Data?
     var failSharedVerification = false
     var failNextListing: String?
     var addStatus = errSecSuccess
@@ -413,6 +446,10 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
                legacyAccessGroup: String? = nil, legacyService: String? = nil) -> ForgeKeychainCredentialStore {
         ForgeKeychainCredentialStore(service: service, accessibility: accessibility, accessGroup: accessGroup,
                                      legacyAccessGroup: legacyAccessGroup, legacyService: legacyService, keychain: self)
+    }
+
+    func removeRevisions() {
+        for key in Array(items.keys) { items[key]?[kSecAttrComment as String] = nil }
     }
 
     func seedLegacy(_ credential: ForgeCredential, accessGroup: String? = nil) throws {
@@ -474,13 +511,26 @@ private final class TestCredentialKeychain: CredentialKeychain, @unchecked Senda
         return errSecSuccess
     }
 
+    private func matchesRevision(_ query: [String: Any]) -> Bool {
+        guard let key = key(in: query) else { return false }
+        if let concurrentWrite {
+            items[key]?[kSecValueData as String] = concurrentWrite
+            items[key]?[kSecAttrComment as String] = UUID().uuidString
+            self.concurrentWrite = nil
+        }
+        guard let expected = query[kSecAttrComment as String] as? String else { return true }
+        return items[key]?[kSecAttrComment as String] as? String == expected
+    }
+
     func update(_ query: [String: Any], attributes: [String: Any]) -> OSStatus {
+        guard matchesRevision(query) else { return errSecItemNotFound }
         guard let key = key(in: query), let previous = items[key] else { return errSecItemNotFound }
         items[key] = previous.merging(attributes) { _, new in new }
         return errSecSuccess
     }
 
     func delete(_ query: [String: Any]) -> OSStatus {
+        guard matchesRevision(query) else { return errSecItemNotFound }
         guard let key = key(in: query) else { return errSecParam }
         if key.accessGroup == "team.private", privateDeleteStatus != errSecSuccess { return privateDeleteStatus }
         if !key.protected, legacyDeleteStatus != errSecSuccess { return legacyDeleteStatus }

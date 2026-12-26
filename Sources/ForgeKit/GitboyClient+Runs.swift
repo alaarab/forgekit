@@ -32,38 +32,19 @@ enum GitboyRunURLs {
 // MARK: - Requests that are not JSON
 
 extension GitboyTransport {
-    /// One API request with an explicit Accept header. `send` is JSON-only;
-    /// job logs ask for text and the log stream asks for an event stream.
-    /// Same base, bearer and origin check as `send`.
-    func makeRequest(_ path: String, method: String = "GET",
-                     query: [URLQueryItem] = [],
-                     accept: String, bearer: String?) throws -> URLRequest {
-        // Not appendingPathComponent: query strings would be percent-encoded.
-        guard let base = URL(string: path, relativeTo: host.apiBase)?.absoluteURL,
-              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            throw ForgeError.invalidResponse
+    func eventBytes(_ path: String, query: [URLQueryItem] = [], lastEventID: String? = nil,
+                    bearer: GitboyBearer) async throws -> (ForgeResponseBytes, String) {
+        var request = try makeRequest(path, method: "GET", query: query, body: nil)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if let lastEventID, !lastEventID.isEmpty {
+            request.setValue(lastEventID, forHTTPHeaderField: "Last-Event-ID")
         }
-        if !query.isEmpty { components.queryItems = query }
-        guard let url = components.url, GitboyRedirectPolicy.allows(url, host: host) else {
-            throw ForgeError.invalidResponse
+        let (bytes, http, token) = try await perform(request, bearer: bearer) { request in
+            let (stream, response) = try await session.forgeBytes(for: request, delegate: GitboyRedirectPolicy(host: host))
+            guard let answer = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
+            return (stream, answer)
         }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue(accept, forHTTPHeaderField: "Accept")
-        if let bearer {
-            request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
-        }
-        return request
-    }
-}
-
-extension GitboyTransport {
-    /// Opens an origin-pinned event stream and maps HTTP refusals.
-    func eventBytes(for request: URLRequest) async throws -> ForgeResponseBytes {
-        let (bytes, response) = try await session.forgeBytes(
-            for: request, delegate: GitboyRedirectPolicy(host: host))
-        guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
+        guard let token else { throw ForgeError.notSignedIn }
         guard (200..<300).contains(http.statusCode) else {
             // A refusal is a small JSON body; read it so the screen can say why.
             var body = Data()
@@ -73,7 +54,7 @@ extension GitboyTransport {
             }
             throw GitboyTransport.error(status: http.statusCode, headers: http, data: body)
         }
-        return bytes
+        return (bytes, token)
     }
 }
 
@@ -318,20 +299,9 @@ extension GitboyClient {
     public func log(of job: ForgeJob) async throws -> String {
         guard job.run.repo.host == host else { throw ForgeError.invalidHost }
         guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
-        let bearer = try authorization()
-        // A job route is repo-scoped in gitboy, the same as the pipeline calls.
-        let request = try transport.makeRequest(
-            "\(Self.repoPath(job.run.repo))/jobs/\(Self.runSegment(job.jobID))/log",
-            accept: "text/plain", bearer: bearer)
-        // The same origin pinning as `send`: a log is never fetched from a host
-        // the bearer token was not issued for.
-        let response = try await transport.session.forgeBoundedResponse(
-            for: request, limit: ForgeLogTrim.defaultLimit, keepingTail: true,
-            redirects: GitboyRedirectPolicy(host: host))
-        let http = response.http
-        guard (200..<300).contains(http.statusCode) else {
-            throw GitboyTransport.error(status: http.statusCode, headers: http, data: response.data)
-        }
+        let path = "\(Self.repoPath(job.run.repo))/jobs/\(Self.runSegment(job.jobID))/log"
+        let response = try await transport.sendBounded(path, query: [], bearer: authorization(),
+                                                       limit: ForgeLogTrim.defaultLimit, log: true)
         return response.logText
     }
 
@@ -431,18 +401,16 @@ extension GitboyClient {
 
     /// Pumps one connection into `continuation`. Returns true when the server
     /// said `done`; false when the connection ended without one.
-    private func pumpLog(of job: ForgeJob, bearer: String, from offset: Int,
+    private func pumpLog(of job: ForgeJob, bearer: GitboyBearer, openedWith: inout String?, from offset: Int,
                          into continuation: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation,
                          lastNext: inout Int) async throws -> Bool {
         var query: [URLQueryItem] = []
         if offset > 0 {
             query.append(URLQueryItem(name: "offset", value: String(offset)))
         }
-        let request = try transport.makeRequest(
-            "\(Self.repoPath(job.run.repo))/jobs/\(Self.runSegment(job.jobID))/log/stream",
-            query: query,
-            accept: "text/event-stream", bearer: bearer)
-        let bytes = try await transport.eventBytes(for: request)
+        let path = "\(Self.repoPath(job.run.repo))/jobs/\(Self.runSegment(job.jobID))/log/stream"
+        let (bytes, token) = try await transport.eventBytes(path, query: query, bearer: bearer)
+        openedWith = token
 
         var parser = ForgeSSEParser()
         for try await byte in bytes {
@@ -502,18 +470,25 @@ extension GitboyClient {
     private func streamLog(of job: ForgeJob,
                            into continuation: AsyncThrowingStream<ForgeLogEvent, Error>.Continuation) async throws {
         guard !job.jobID.isEmpty else { throw ForgeError.invalidResponse }
-        let bearer = try authorization()
         var next = 0
         var failures = 0
+        let bearer = try authorization()
         while true {
             try Task.checkCancellation()
+            var openedWith: String?
             do {
-                if try await pumpLog(of: job, bearer: bearer, from: next,
+                if try await pumpLog(of: job, bearer: bearer, openedWith: &openedWith, from: next,
                                      into: continuation, lastNext: &next) { return }
                 if failures >= 1 { throw ForgeError.invalidResponse }
             } catch is GitboyStreamTimeout {
                 continue
             } catch let error as ForgeError {
+                if case .unauthorized = error, let token = openedWith, try await rotated(bearer, since: token) {
+                    failures = 0
+                    continue
+                }
+                throw error
+            } catch let error as ForgeSessionError {
                 throw error
             } catch {
                 if failures >= 1 { throw ForgeError.invalidResponse }
@@ -531,14 +506,16 @@ extension GitboyClient {
     private func streamRun(_ run: ForgeRun,
                            into continuation: AsyncThrowingStream<ForgeRunDetail, Error>.Continuation,
                            poller: ForgePoller) async throws {
+        let bearer = try authorization()
         var state = GitboyRunWatchState()
         var retries = 0
         while true {
             try Task.checkCancellation()
+            var openedWith: String?
             let previousID = state.lastEventID
             let disconnect: Error
             do {
-                if try await pumpRun(run, state: &state, into: continuation) { return }
+                if try await pumpRun(run, bearer: bearer, openedWith: &openedWith, state: &state, into: continuation) { return }
                 disconnect = ForgeError.invalidResponse
             } catch is GitboyStreamTimeout {
                 // A normal server rotation is a healthy connection, even
@@ -548,6 +525,12 @@ extension GitboyClient {
             } catch ForgeError.rateLimited(let until) {
                 try await poller.waitForRateLimit(until: until, minimum: 1)
                 continue
+            } catch let error as ForgeError {
+                if case .unauthorized = error, let token = openedWith, try await rotated(bearer, since: token) {
+                    retries = 0
+                    continue
+                }
+                throw error
             } catch let error as URLError {
                 disconnect = error
             }
@@ -561,18 +544,15 @@ extension GitboyClient {
 
     /// Returns true when the server says the pipeline is finished.
     private func pumpRun(
-        _ run: ForgeRun, state: inout GitboyRunWatchState,
+        _ run: ForgeRun, bearer: GitboyBearer, openedWith: inout String?, state: inout GitboyRunWatchState,
         into continuation: AsyncThrowingStream<ForgeRunDetail, Error>.Continuation
     ) async throws -> Bool {
-        var request = try transport.makeRequest(
-            "\(Self.repoPath(run.repo))/pipelines/\(Self.runSegment(run.runID))/events",
-            accept: "text/event-stream", bearer: authorization())
-        if let id = state.lastEventID, !id.isEmpty {
-            request.setValue(id, forHTTPHeaderField: "Last-Event-ID")
-        }
+        let path = "\(Self.repoPath(run.repo))/pipelines/\(Self.runSegment(run.runID))/events"
         let bytes: ForgeResponseBytes
         do {
-            bytes = try await transport.eventBytes(for: request)
+            let (stream, token) = try await transport.eventBytes(path, lastEventID: state.lastEventID, bearer: bearer)
+            bytes = stream
+            openedWith = token
         } catch ForgeError.notFound where state.lastEventID == nil {
             throw GitboyRunEventsUnavailable()
         }
