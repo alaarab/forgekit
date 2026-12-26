@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/v1/repos/octo/app/pipelines/0/rerun"
+  },
+  "response": {
+    "status": 400,
+    "body": {
+      "error": "Validation failed",
+      "code": "validation_failed",
+      "details": [
+        {
+          "origin": "number",
+          "code": "too_small",
+          "minimum": 0,
+          "inclusive": false,
+          "path": [],
+          "message": "Too small: expected number to be >0"
+        }
+      ]
+    }
+  },
+  "expected": true,
+  "required": [
+    "$.error",
+    "$.code",
+    "$.details"
+  ],
+  "live": false,
+  "match": [
+    "$.code"
+  ]
+}

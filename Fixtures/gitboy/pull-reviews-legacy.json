@@ -1,0 +1,28 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pulls/7/reviews"
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "error": "Not found",
+      "code": "not_found"
+    }
+  },
+  "expected": [
+    {
+      "reviewer": "reviewer-1",
+      "state": "approved",
+      "body": "Looks good"
+    }
+  ],
+  "required": [
+    "$.error",
+    "$.code"
+  ],
+  "live": false,
+  "match": [
+    "$.code"
+  ]
+}

@@ -54,7 +54,8 @@
           "xcode": 1
         },
         "resources_held": {},
-        "placement_score": 0
+        "placement_score": 0,
+        "can_start_session": false
       }
     ]
   },
@@ -79,7 +80,8 @@
           "runNumber": 42,
           "webURL": "https://gitboy.example.com/octo/app/pipelines/42?job=j1"
         }
-      ]
+      ],
+      "canStartSession": false
     }
   ],
   "required": [
@@ -103,7 +105,8 @@
     "$[*].current_jobs[*].started_at",
     "$[*].current_jobs[*].pipeline_iid",
     "$[*].current_jobs[*].repository",
-    "$[*].current_jobs[*].html_url"
+    "$[*].current_jobs[*].html_url",
+    "$[*].can_start_session"
   ],
   "nullable": [
     "$[*].last_seen_at",

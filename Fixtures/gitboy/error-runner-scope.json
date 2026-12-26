@@ -6,7 +6,8 @@
   "response": {
     "status": 403,
     "body": {
-      "error": "Token requires read:repo"
+      "error": "Token requires read:repo",
+      "code": "token_scope_required"
     }
   },
   "expected": {
@@ -14,10 +15,12 @@
     "scope": "read:repo"
   },
   "required": [
-    "$.error"
+    "$.error",
+    "$.code"
   ],
   "live": false,
   "match": [
-    "$.error"
+    "$.error",
+    "$.code"
   ]
 }

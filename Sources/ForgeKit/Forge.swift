@@ -330,6 +330,10 @@ public protocol Forge: Sendable {
     /// One run with its jobs, in the order a screen lists them (a job is
     /// unique by its id, not its display name).
     func run(in repo: ForgeRepo, id runID: String) async throws -> ForgeRunDetail
+    /// Refresh whole-run support before presenting run actions. On gitboy
+    /// this explicitly checks the rerun route with an invalid pipeline number.
+    @discardableResult
+    func checkRerunSupport(in repo: ForgeRepo) async throws -> Bool
     /// Re-run, retry the failed jobs of, or cancel a whole run.
     func perform(_ action: ForgeRunAction, on run: ForgeRun) async throws
     /// Retry, cancel or start one job.
@@ -342,6 +346,8 @@ public protocol Forge: Sendable {
     func liveLog(of job: ForgeJob) -> AsyncThrowingStream<ForgeLogEvent, Error>
     /// The runner fleet visible to the signed-in user at `scope`.
     func runners(_ scope: ForgeRunnerScope) async throws -> [ForgeRunner]
+    /// One combined fleet on gitboy. Other hosts and older servers use the supplied scopes.
+    func runnerFleet(fallbackScopes: [ForgeRunnerScope]) async throws -> [ForgeRunner]
     /// Pause or resume one runner; only hosts with `.pauseRunners` accept it.
     func setPaused(_ paused: Bool, runner: ForgeRunner) async throws -> ForgeRunner
     /// Remove a runner registration from its scope.
@@ -448,6 +454,12 @@ public protocol Forge: Sendable {
 extension Forge {
     private func refuse<T>(_ what: String) throws -> T {
         throw ForgeError.server(status: 0, message: "This host can't \(what).")
+    }
+
+    @discardableResult
+    public func checkRerunSupport(in repo: ForgeRepo) async throws -> Bool {
+        guard repo.host == host else { throw ForgeError.invalidHost }
+        return capabilities.contains(.rerunWholeRun)
     }
 
     public func edit(_ issue: ForgeIssue, title: String?, body: String?) async throws -> ForgeIssue {

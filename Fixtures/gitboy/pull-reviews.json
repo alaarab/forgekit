@@ -1,0 +1,51 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/v1/repos/octo/app/pulls/7/reviews?paginated=true&limit=100"
+  },
+  "response": {
+    "status": 200,
+    "body": [
+      {
+        "id": "review-1",
+        "issue_id": "issue-7",
+        "reviewer_id": "account-2",
+        "reviewer_username": "reviewer-1",
+        "commit_sha": "head-sha",
+        "state": "approved",
+        "body": "Looks good",
+        "created_at": "2026-11-01T10:00:00Z"
+      },
+      {
+        "id": "review-2",
+        "issue_id": "issue-7",
+        "reviewer_id": "account-2",
+        "reviewer_username": "reviewer-1",
+        "commit_sha": "head-sha",
+        "state": "changes_requested",
+        "body": "Please add coverage",
+        "created_at": "2026-11-02T11:00:00Z"
+      }
+    ]
+  },
+  "expected": [
+    {
+      "reviewer": "reviewer-1",
+      "state": "approved",
+      "body": "Looks good"
+    },
+    {
+      "reviewer": "reviewer-1",
+      "state": "changesRequested",
+      "body": "Please add coverage"
+    }
+  ],
+  "required": [
+    "$[*].id",
+    "$[*].reviewer_username",
+    "$[*].commit_sha",
+    "$[*].state",
+    "$[*].body",
+    "$[*].created_at"
+  ]
+}

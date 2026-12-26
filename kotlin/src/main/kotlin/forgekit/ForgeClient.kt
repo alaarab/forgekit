@@ -2,6 +2,10 @@ package forgekit
 
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -16,10 +20,12 @@ class ForgeClient internal constructor(
     override val host: ForgeHost = credential.host
     private val gitboy = host.kind == ForgeKind.gitboy
     private val mapping = ForgeMapping(host)
-    override val capabilities = ForgeCapabilities(
+    @Volatile
+    override var capabilities = ForgeCapabilities(
         deviceFlow = gitboy, accountRunners = gitboy, pauseRunners = gitboy,
         rerunWholeRun = !gitboy, retryFailed = true, cancelJob = gitboy, playJob = gitboy,
     )
+        private set
 
     init {
         require(http.host == host)
@@ -55,18 +61,31 @@ class ForgeClient internal constructor(
         return rows.mapNotNull { mapping.runner(it, scope) }
     }
 
+    override suspend fun runnerFleet(fallbackScopes: List<ForgeRunnerScope>): List<ForgeRunner> {
+        if (!gitboy) return super.runnerFleet(fallbackScopes)
+        val response = try {
+            request(listOf("user", "fleet"))
+        } catch (_: ForgeError.NotFound) {
+            return super.runnerFleet(fallbackScopes)
+        } catch (error: ForgeError.Server) {
+            if (error.status != 405) throw error
+            return super.runnerFleet(fallbackScopes)
+        }
+        return response.json().rows().mapNotNull(mapping::fleetRunner)
+    }
+
     override suspend fun setPaused(paused: Boolean, runner: ForgeRunner): ForgeRunner {
         requireHost(runner.host)
         if (!gitboy) throw ForgeError.Unsupported("GitHub runners cannot be paused.")
         val body = buildJsonObject { put("status", if (paused) "paused" else "online") }
-        val row = request(runnerPath(runner.scope) + runner.runnerID, "PATCH", body = body).json().obj()
+        val row = request(runnerPath(runner), "PATCH", body = body).json().obj()
         return mapping.runner(row, runner.scope, runner)
             ?.takeIf { it.runnerID == runner.runnerID } ?: throw ForgeError.InvalidResponse()
     }
 
     override suspend fun remove(runner: ForgeRunner) {
         requireHost(runner.host)
-        request(runnerPath(runner.scope) + runner.runnerID, "DELETE")
+        request(runnerPath(runner), "DELETE")
     }
 
     override suspend fun workflows(repo: ForgeRepo, ref: String?): List<ForgeWorkflow> {
@@ -83,6 +102,26 @@ class ForgeClient internal constructor(
         return page(request(runPath(repo), query = params), "workflow_runs") { mapping.run(it, repo) }
     }
 
+    /** Check the gitboy POST route explicitly. Zero cannot identify a pipeline. */
+    override suspend fun checkRerunSupport(repo: ForgeRepo): Boolean {
+        requireHost(repo.host)
+        if (!gitboy) return capabilities.rerunWholeRun
+        val response = http.send(runPath(repo) + listOf("0", "rerun"), credential.token, "POST")
+        val supported = when (response.status) {
+            404 -> return false // CI can be unavailable in just this repository.
+            405 -> false
+            400 -> {
+                val error = response.error(host.kind)
+                if (error.code != "validation_failed") throw error
+                true
+            }
+            in 200..299 -> throw ForgeError.InvalidResponse()
+            else -> throw response.error(host.kind)
+        }
+        capabilities = capabilities.copy(rerunWholeRun = supported)
+        return supported
+    }
+
     override suspend fun run(repo: ForgeRepo, id: String): ForgeRunDetail {
         val path = runPath(repo) + id
         val row = request(path).json().obj()
@@ -91,7 +130,10 @@ class ForgeClient internal constructor(
         val rows = if (gitboy) row.rows("jobs")
         else githubCollection(path + "jobs", "jobs", mapOf("filter" to "latest"))
         val jobs = mapping.jobs(rows, run, row.strings("stages"))
-        val canRerun = !gitboy && run.status.isTerminal
+        val canRerun = capabilities.rerunWholeRun && run.status.isTerminal &&
+            (!gitboy || (!repo.isArchived && jobs.isNotEmpty() && jobs.all {
+                it.status.isTerminal && it.failureReason != "invalid_configuration" && it.failureReason != "superseded"
+            }))
         val canRetry = if (gitboy) jobs.any { it.status == ForgeRunStatus.failed }
         else canRerun && (run.status == ForgeRunStatus.failed || jobs.any { it.status == ForgeRunStatus.failed })
         return ForgeRunDetail(run, jobs, canRerun, canRetry, !run.status.isTerminal)
@@ -99,11 +141,28 @@ class ForgeClient internal constructor(
 
     override suspend fun perform(action: ForgeRunAction, run: ForgeRun) {
         val endpoint = when (action) {
-            ForgeRunAction.rerunAll -> if (gitboy) throw ForgeError.Unsupported("gitboy retries individual jobs.") else "rerun"
+            ForgeRunAction.rerunAll -> "rerun"
             ForgeRunAction.retryFailed -> if (gitboy) "retry-failed" else "rerun-failed-jobs"
             ForgeRunAction.cancel -> "cancel"
         }
-        request(runPath(run.repo) + listOf(run.runID, endpoint), "POST")
+        val path = runPath(run.repo) + listOf(run.runID, endpoint)
+        if (gitboy && action == ForgeRunAction.rerunAll) {
+            val unsupported = ForgeError.Unsupported("gitboy retries individual jobs.")
+            if (!capabilities.rerunWholeRun) throw unsupported
+            val response = http.send(path, credential.token, "POST")
+            when {
+                response.status == 201 -> {
+                    val jobs = response.json()
+                    if (jobs !is JsonArray || jobs.any { it !is JsonObject }) throw ForgeError.InvalidResponse()
+                }
+                response.status == 405 -> {
+                    capabilities = capabilities.copy(rerunWholeRun = false)
+                    throw unsupported
+                }
+                response.status in 200..299 -> throw ForgeError.InvalidResponse()
+                else -> throw response.error(host.kind)
+            }
+        } else request(path, "POST")
     }
 
     override suspend fun perform(action: ForgeJobAction, job: ForgeJob) {
@@ -130,19 +189,57 @@ class ForgeClient internal constructor(
     }
 
     override suspend fun pullRequest(repo: ForgeRepo, number: Int): ForgePullRequestDetail {
-        val row = request(pullPath(repo, number)).json().obj()
+        val path = pullPath(repo, number)
+        val row = request(path).json().obj()
         val pull = mapping.pull(row, repo) ?: throw ForgeError.InvalidResponse()
-        val reviews = if (gitboy) row.rows("reviews").mapNotNull(mapping::review)
-        else optional(emptyList()) { pullReviews(repo, number) }
+        val reviews = if (gitboy) {
+            val history = try {
+                gitboyReviews(path)
+            } catch (error: java.io.IOException) {
+                currentCoroutineContext().ensureActive()
+                if (row["reviews"] !is JsonArray) throw error
+                null
+            }
+            history ?: row.rows("reviews").mapNotNull(mapping::review)
+        } else optional(emptyList()) { pullReviews(repo, number) }
+        currentCoroutineContext().ensureActive()
         val checks = optional(emptyList()) { pullChecks(repo, mapping.headSHA(row), pull.headBranch.takeIf(String::isNotBlank)) }
+        currentCoroutineContext().ensureActive()
         return mapping.pullDetail(row, pull, reviews, checks)
     }
 
     override suspend fun pullReviews(repo: ForgeRepo, number: Int): List<ForgeReview> {
         val path = pullPath(repo, number)
-        val rows = if (gitboy) request(path).json().obj().rows("reviews")
-        else githubCollection(path + "reviews")
-        return rows.mapNotNull(mapping::review)
+        if (!gitboy) return githubCollection(path + "reviews").mapNotNull(mapping::review)
+        return gitboyReviews(path) ?: request(path).json().obj().rows("reviews").mapNotNull(mapping::review)
+    }
+
+    // Only a missing first page means the server needs the embedded list.
+    private suspend fun gitboyReviews(pull: List<String>): List<ForgeReview>? {
+        val reviews = mutableListOf<ForgeReview>()
+        val seen = mutableSetOf<String>()
+        var cursor: String? = null
+        do {
+            val response = try {
+                request(pull + "reviews", query = gitboyPage(100, cursor))
+            } catch (error: ForgeError.NotFound) {
+                if (cursor == null) return null
+                throw error
+            } catch (error: ForgeError.Server) {
+                if (cursor == null && error.status == 405) return null
+                throw error
+            }
+            val json = response.json()
+            val items = if (json is JsonObject) json["items"] else json
+            if (items !is JsonArray || items.any { it !is JsonObject }) throw ForgeError.InvalidResponse()
+            reviews.addAll(json.rows().mapNotNull(mapping::review))
+            cursor = if (json is JsonObject && json.containsKey("next_cursor") && json["next_cursor"] != JsonNull) {
+                val next = json.text("next_cursor") ?: throw ForgeError.InvalidResponse()
+                next.takeIf(String::isNotBlank)
+            } else null
+            if (cursor != null && !seen.add(cursor)) throw ForgeError.InvalidResponse()
+        } while (cursor != null)
+        return reviews
     }
 
     override suspend fun pullChecks(repo: ForgeRepo, headSHA: String): List<ForgeCheck> =
@@ -287,6 +384,13 @@ class ForgeClient internal constructor(
         filters.toMap().filterValues { !it.isNullOrBlank() } +
             mapOf("per_page" to limit.coerceIn(1, 100).toString(), "page" to (cursor?.toIntOrNull() ?: 1).coerceAtLeast(1).toString())
 
+    private fun runnerPath(runner: ForgeRunner): List<String> {
+        if (runner.unverifiedAccount != null) {
+            throw ForgeError.Unsupported("Unknown account kind. Open the account’s runner list to manage this runner.")
+        }
+        return runnerPath(runner.scope) + runner.runnerID
+    }
+
     private fun runnerPath(scope: ForgeRunnerScope): List<String> {
         if (scope == ForgeRunnerScope.Mine) {
             if (!gitboy) throw ForgeError.Unsupported("GitHub lists runners per repository or organization.")
@@ -295,6 +399,7 @@ class ForgeClient internal constructor(
         val base = when (scope) {
             is ForgeRunnerScope.Org -> listOf("orgs", scope.org)
             is ForgeRunnerScope.Repo -> listOf("repos", scope.owner, scope.name)
+            ForgeRunnerScope.Global -> throw ForgeError.Unsupported("Instance runners are read-only in the combined fleet.")
             ForgeRunnerScope.Mine -> error("Personal runner path already handled.")
         }
         return base + if (gitboy) listOf("runners") else listOf("actions", "runners")

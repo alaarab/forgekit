@@ -36,7 +36,7 @@ For offline checks, save each answer as `{"status": 200, "body": ...}` in a file
 with the same basename as its fixture. Capture refusal cases with the scopes
 and state indicated by the fixture and redact credential values.
 
-For live checks, seed an isolated instance with `octo/app`, pull request 7 and at least one comment on it,
+For live checks, seed an isolated instance with `octo/app`, pull request 7 with a review and at least one comment,
 issue 12 with comments and an agent session, pipeline 7 with jobs,
 and a dispatchable workflow. Add enough rows for each paginated list to
 return a cursor so CI exercises its string type. Use an `octo` personal token with `read:user`,
@@ -46,6 +46,12 @@ runner lists and give the token's owner access to the organization fleet.
 Supply nonempty lists and populated nested session fields where the required
 paths traverse them. The read probes compare types, so seed data can have
 different IDs and names from the recorded values.
+
+The combined fleet needs at least one visible runner. Runner rows include
+`can_start_session`, and combined rows add `scope_name`. The review list
+currently returns an array even when asked for pages. Client tests also
+exercise cursor pages. Legacy responses, the rerun support check and the
+rerun action run offline only.
 
 When changing a contract, update its recording and expected fields together.
 Add a decoder entry to `ForgeContractTests.swift` for each new fixture and use

@@ -44,7 +44,15 @@ final class ForgeContractTests: XCTestCase {
             "user": { try await client.currentUser() },
             "repos": { try await Page(client.repos(cursor: nil, query: nil)) },
             "pulls": { try await Page(client.pullRequests(in: repo, state: .open, cursor: nil)) },
-            "pull": { try await client.pullRequest(in: repo, number: 7) },
+            "pull": {
+                try Fixture.stub("gitboy/pull-reviews-legacy")
+                return try await client.pullRequest(in: repo, number: 7)
+            },
+            "pull-reviews": { try await client.pullReviews(in: repo, number: 7) },
+            "pull-reviews-legacy": {
+                try Fixture.stub("gitboy/pull")
+                return try await client.pullReviews(in: repo, number: 7)
+            },
             "pull-diff": { try await client.diff(of: pull) },
             "error-pull-diff-large": { try await Self.refusal { _ = try await client.diff(of: pull) } },
             "pull-merge": { try await Merge(client.merge(pull, method: .squash, expectedHeadSHA: "head-sha")) },
@@ -79,6 +87,21 @@ final class ForgeContractTests: XCTestCase {
             },
             "pipelines": { try await Page(client.runs(in: repo, branch: nil, cursor: nil)) },
             "pipeline": { try await client.run(in: repo, id: "7") },
+            "rerun-support": { try await client.checkRerunSupport(in: repo) },
+            "rerun-legacy": { try await client.checkRerunSupport(in: repo) },
+            "pipeline-finished": {
+                try Fixture.stub("gitboy/rerun-support")
+                try await client.checkRerunSupport(in: repo)
+                return try await client.run(in: repo, id: "8")
+            },
+            "pipeline-rerun": {
+                try Fixture.stub("gitboy/rerun-support")
+                try Fixture.stub("gitboy/pipeline-finished")
+                try await client.checkRerunSupport(in: repo)
+                let detail = try await client.run(in: repo, id: "8")
+                try await client.perform(.rerunAll, on: detail.run)
+                return client.capabilities.contains(.rerunWholeRun)
+            },
             "pull-pipeline": { try await client.run(in: repo, id: "17") },
             "pull-pipelines": {
                 try Fixture.stub("gitboy/pull")
@@ -93,6 +116,18 @@ final class ForgeContractTests: XCTestCase {
             "runners": {
                 try await RunnerModels(runners: client.runners(.mine), computers: client.computers())
             },
+            "runners-legacy": { try await client.runners(.mine) },
+            "fleet": { try await client.runnerFleet() },
+            "fleet-legacy": {
+                try Fixture.stub("gitboy/runners")
+                try Fixture.stub("gitboy/org-runners-legacy")
+                try Fixture.stub("gitboy/repo-runners-legacy")
+                return try await client.runnerFleet(fallbackScopes: [
+                    .mine, .org("acme"), .repo(owner: "acme", name: "app")
+                ])
+            },
+            "org-runners-legacy": { try await client.runners(.org("acme")) },
+            "repo-runners-legacy": { try await client.runners(.repo(owner: "acme", name: "app")) },
             "repo-runners": { try await client.runners(.repo(owner: "octo", name: "app")) },
             "org-runners": { try await client.runners(.org("acme")) },
             "runner-pause": { try await client.setPaused(true, runner: Self.runner(host)) },

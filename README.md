@@ -149,6 +149,55 @@ of their individual endpoints. Pass paths such as `/user` and
 `/repos/octo/app/status?branch=main` to `batch(_:)` and check each response's
 status before decoding its JSON body.
 
+### gitboy runners, reviews and reruns
+
+A monitoring token with `read:repo` can call `runnerFleet()` to list personal,
+organization, repository and visible instance runners in one request. Account
+permissions still apply. Instance runners are read-only. A named account in
+the server's organization scope can be a user or an organization. When
+`unverifiedAccount` is present, show that name and disable pause and removal.
+Use the account's own runner list to manage its registrations.
+
+For an older server, pass the scopes to read separately with
+`runnerFleet(fallbackScopes:)` in Swift or `runnerFleet(fallbackScopes)` in
+Kotlin. The default fallback reads personal runners. The scoped `runners`
+calls still work independently.
+
+`ForgeRunner.canStartSession` is the server's answer for the signed-in user.
+`ForgeComputer.isOnline` uses it even when the local clock disagrees. When
+the field is missing, a computer needs an online status and a heartbeat
+within 60 seconds. Runner reachability still uses its own 120-second window.
+
+Pull details use the review list, including an empty list, and follow any
+`next_cursor` returned by the server. To read reviews alone, use
+`GitboyClient.pullReviews(in:number:)` or Kotlin's `pullReviews(repo, number)`.
+Both use the embedded reviews if the list route is missing. If another
+list error occurs, pull details retain any embedded reviews. A standalone
+review request reports the error. Cancellation and account changes stop
+the operation.
+
+Whole-pipeline reruns need repository write access and `write:repo`. The
+server has no capability field for this action. Call `checkRerunSupport`
+explicitly with a writable repository before loading the run. The check
+posts to the rerun route with pipeline number zero, which gitboy rejects
+with `400 validation_failed` before looking up a pipeline. A 404 answers
+false for the checked repository while retaining previously confirmed
+support. A 405 disables reruns. Ordinary reads never send this check.
+
+```swift
+let supported = try await client.checkRerunSupport(in: repo)
+let detail = try await client.run(in: repo, id: runID)
+if supported, detail.canRerunAll {
+    // On confirmation
+    try await client.perform(.rerunAll, on: detail.run)
+}
+```
+
+In Kotlin, check the result of `client.checkRerunSupport(repo)`, then check
+`client.capabilities.rerunWholeRun` and `detail.canRerunAll`. A rerun creates
+new attempts in the same pipeline. A conflict is returned to the caller.
+Retrying failed jobs remains a separate action.
+
 ### Saving credentials
 
 Pass a Keychain service specific to your app, and use the login verified by the

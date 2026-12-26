@@ -53,7 +53,7 @@ extension GitHubHTTPTransport {
         case .org(let org):
             let encoded = try encodePath(org)
             return "orgs/" + encoded + "/actions/runners"
-        case .mine:
+        case .mine, .global:
             throw ForgeError.server(status: 0,
                                     message: "GitHub lists runners per repository or organization.")
         }
