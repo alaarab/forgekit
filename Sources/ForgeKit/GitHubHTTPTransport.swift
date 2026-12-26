@@ -202,9 +202,9 @@ public actor GitHubHTTPTransport: GitHubTransport {
             // The reset header describes the hourly window, not this backoff.
             return .rateLimited(resetAt: Date().addingTimeInterval(retryAfter), retryAfter: retryAfter)
         }
-        let message = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["message"] as? String
-        let lowered = (message ?? "").lowercased()
-        if lowered.contains("secondary rate limit") || lowered.contains("abuse detection") {
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if !(json?["code"] is String), let message = (json?["message"] as? String)?.lowercased(),
+           message.contains("secondary rate limit") || message.contains("abuse detection") {
             return .rateLimited(resetAt: reset, retryAfter: nil)
         }
         if http.statusCode == 429 {

@@ -6,6 +6,13 @@
   "response": {
     "status": 403,
     "body": {
+      "code": "token_scope_required",
+      "error": "Token requires read:repo"
+    }
+  },
+  "legacy": {
+    "status": 403,
+    "body": {
       "error": "Token requires read:repo"
     }
   },
@@ -14,10 +21,11 @@
     "scope": "read:repo"
   },
   "required": [
+    "$.code",
     "$.error"
   ],
-  "live": false,
   "match": [
-    "$.error"
-  ]
+    "$.code"
+  ],
+  "live": false
 }

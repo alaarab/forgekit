@@ -6,6 +6,13 @@
   "response": {
     "status": 400,
     "body": {
+      "code": "bad_request",
+      "error": "No matching CI workflow exists at this ref or CI is disabled"
+    }
+  },
+  "legacy": {
+    "status": 400,
+    "body": {
       "error": "No matching CI workflow exists at this ref or CI is disabled"
     }
   },
@@ -15,9 +22,10 @@
     "message": "No matching CI workflow exists at this ref or CI is disabled"
   },
   "required": [
+    "$.code",
     "$.error"
   ],
   "match": [
-    "$.error"
+    "$.code"
   ]
 }

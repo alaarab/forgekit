@@ -26,10 +26,12 @@ class ContractFixtureTest {
         code.assertModel(forgeJson.encodeToJsonElement(flow.requestCode()))
         for (name in listOf("authorization-pending", "slow-down", "expired-token", "invalid-grant", "access-denied", "token")) {
             val record = fixture(if (name == "token") "gitboy/device-token" else "gitboy/device-$name")
-            val poll = GitboyDeviceFlow(transport(gitboy, record), "ForgeKit Test", emptyList())
-            val result = poll.poll("device-1")
-            val json = forgeJsonPoll.encodeToJsonElement<GitboyDeviceFlow.PollState>(result)
-            record.assertModel(json)
+            for (answer in listOfNotNull(record.response, record.legacy)) {
+                val poll = GitboyDeviceFlow(transport(gitboy, record.copy(response = answer)), "ForgeKit Test", emptyList())
+                val result = poll.poll("device-1")
+                val json = forgeJsonPoll.encodeToJsonElement<GitboyDeviceFlow.PollState>(result)
+                record.assertModel(json)
+            }
         }
     }
 
@@ -167,14 +169,101 @@ class ContractFixtureTest {
     fun authorizationFailuresRetainTheirTypedMeaning() = runBlocking {
         val repo = ForgeRepo(gitboy, "octo", "app")
         val denied = fixture("gitboy/error-sign-in")
-        assertEquals(denied.expected.obj().text("message"),
-            assertFailsWith<ForgeError.Unauthorized> { client(gitboy, denied).currentUser() }.message)
+        for (answer in listOf(denied.response, checkNotNull(denied.legacy))) {
+            val error = assertFailsWith<ForgeError.Unauthorized> {
+                client(gitboy, denied.copy(response = answer)).currentUser()
+            }
+            assertEquals(denied.expected.obj().text("message"), error.message)
+            assertEquals(answer.body.obj().text("code"), error.code)
+        }
         val scope = fixture("gitboy/error-issues-scope")
-        assertEquals(scope.expected.obj().text("scope"),
-            assertFailsWith<ForgeError.MissingScope> { client(gitboy, scope).issues(repo) }.scope)
+        for (answer in listOf(scope.response, checkNotNull(scope.legacy))) {
+            val error = assertFailsWith<ForgeError.MissingScope> {
+                client(gitboy, scope.copy(response = answer)).issues(repo)
+            }
+            assertEquals(scope.expected.obj().text("scope"), error.scope)
+            assertEquals(answer.body.obj().text("code"), error.code)
+        }
+        val forbidden = fixture("gitboy/error-forbidden")
+        assertEquals("forbidden", assertFailsWith<ForgeError.Unauthorized> {
+            client(gitboy, forbidden).issues(repo)
+        }.code)
         val admin = fixture("github/error-runner-admin")
         assertEquals(admin.expected.obj().text("message"),
             assertFailsWith<ForgeError.Unauthorized> { client(ForgeHost.github, admin).runners(Companion.scope) }.message)
+    }
+
+    @Test
+    fun gitboyCodesTakePrecedenceOverLegacyFields() = runBlocking {
+        fun changed(name: String, code: String, error: String): ContractFixture {
+            val record = fixture("gitboy/$name")
+            val body = buildJsonObject {
+                put("code", code)
+                put("error", error)
+            }
+            return record.copy(response = record.response.copy(body = body))
+        }
+        val repo = ForgeRepo(gitboy, "octo", "app")
+        val issues = changed("error-issues-scope", "token_scope_required", "Permission denied")
+        assertEquals("", assertFailsWith<ForgeError.MissingScope> {
+            client(gitboy, issues).issues(repo)
+        }.scope)
+        for (code in listOf("forbidden", "future_code")) {
+            val record = changed("error-forbidden", code, "Token requires read:issue")
+            assertEquals(code, assertFailsWith<ForgeError.Unauthorized> {
+                client(gitboy, record).issues(repo)
+            }.code)
+        }
+        val device = changed("device-access-denied", "access_denied", "authorization_pending")
+        val flow = GitboyDeviceFlow(transport(gitboy, device), "ForgeKit Test", emptyList())
+        assertEquals(GitboyDeviceFlow.PollState.Denied, flow.poll("device-1"))
+    }
+
+    @Test
+    fun codedScopeNamesComeFromTheResponseOnEveryWrite() = runBlocking {
+        val personal = fixture("gitboy/runners")
+        val runner = client(gitboy, personal).runners(ForgeRunnerScope.Mine).single()
+        for ((body, name) in listOf(
+            """{"code":"token_scope_required","required_scope":"write:ci","error":"Token requires read:repo"}""" to "write:ci",
+            """{"code":"token_scope_required","error":"Token requires write:user"}""" to "write:user",
+            """{"code":"token_scope_required","error":"Token requires a permission"}""" to "",
+            """{"code":"token_scope_required","error":"Token requires read:issue extra"}""" to "",
+            """{"code":"token_scope_required","error":"Token requires :issue"}""" to "",
+            """{"code":"token_scope_required","error":"Denied"}""" to "",
+        )) {
+            val forge = ForgeClient(ForgeCredential(gitboy, fakeToken), http(gitboy) { _, response ->
+                response.code(403).body(body.toResponseBody(jsonMediaType)).build()
+            })
+            assertEquals(name, assertFailsWith<ForgeError.MissingScope> { forge.setPaused(true, runner) }.scope)
+            assertEquals(name, assertFailsWith<ForgeError.MissingScope> { forge.markAllRead() }.scope)
+            assertEquals(name, assertFailsWith<ForgeError.MissingScope> {
+                forge.setWatching(true, ForgeRepo(gitboy, "octo", "app"))
+            }.scope)
+        }
+    }
+
+    @Test
+    fun unknownDeviceCodesKeepTheHttpError() = runBlocking {
+        fun flow(body: String): GitboyDeviceFlow {
+            val transport = http(gitboy) { _, response ->
+                response.code(400).body(body.toResponseBody(jsonMediaType)).build()
+            }
+            return GitboyDeviceFlow(transport, "ForgeKit Test", emptyList())
+        }
+        val invalid = assertFailsWith<ForgeError.Server> {
+            flow("""{"code":"validation_failed","error":"Validation failed","details":[]}""").poll("")
+        }
+        assertEquals(400, invalid.status)
+        assertEquals("validation_failed", invalid.code)
+        assertEquals("Validation failed", invalid.message)
+        val rejected = assertFailsWith<ForgeError.Server> {
+            flow("""{"code":"future_code","error":"authorization_pending","error_description":"Rejected"}""").poll("device-1")
+        }
+        assertEquals(400, rejected.status)
+        assertEquals("future_code", rejected.code)
+        assertEquals("Rejected", rejected.message)
+        assertFailsWith<ForgeError.InvalidResponse> { flow("""{"error":"unknown"}""").poll("device-1") }
+        Unit
     }
 
     @Test

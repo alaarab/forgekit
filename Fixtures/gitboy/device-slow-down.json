@@ -6,6 +6,15 @@
   "response": {
     "status": 400,
     "body": {
+      "code": "slow_down",
+      "error": "slow_down",
+      "error_description": "Polling too often",
+      "interval": 10
+    }
+  },
+  "legacy": {
+    "status": 400,
+    "body": {
       "error": "slow_down",
       "error_description": "Polling too often",
       "interval": 10
@@ -16,12 +25,13 @@
     "interval": 10
   },
   "required": [
+    "$.code",
     "$.error",
     "$.error_description",
     "$.interval"
   ],
   "match": [
-    "$.error",
-    "$.error_description"
+    "$.code",
+    "$.error"
   ]
 }

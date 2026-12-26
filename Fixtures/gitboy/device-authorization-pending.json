@@ -6,6 +6,14 @@
   "response": {
     "status": 400,
     "body": {
+      "code": "authorization_pending",
+      "error": "authorization_pending",
+      "error_description": "Waiting for approval in the browser"
+    }
+  },
+  "legacy": {
+    "status": 400,
+    "body": {
       "error": "authorization_pending",
       "error_description": "Waiting for approval in the browser"
     }
@@ -14,11 +22,12 @@
     "kind": "pending"
   },
   "required": [
+    "$.code",
     "$.error",
     "$.error_description"
   ],
   "match": [
-    "$.error",
-    "$.error_description"
+    "$.code",
+    "$.error"
   ]
 }

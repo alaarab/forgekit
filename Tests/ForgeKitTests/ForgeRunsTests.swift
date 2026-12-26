@@ -296,6 +296,42 @@ extension ForgeRunsTests {
         XCTAssertEqual(events, [.text("Hello "), .text("world\n"), .finished(.success)])
     }
 
+    func testStreamDoneUsesCodeBeforeLegacyStatus() throws {
+        for (data, expected) in [
+            (#"{"status":"deleted","code":"access_revoked"}"#, "access_revoked"),
+            (#"{"status":"access_revoked","code":"deleted"}"#, "deleted"),
+            (#"{"status":"deleted","code":"future_code"}"#, "future_code"),
+            (#"{"status":"deleted"}"#, "deleted"),
+            (#"{"status":"timeout","offset":6}"#, "timeout"),
+        ] {
+            let event = ForgeSSEEvent(event: "done", id: nil, data: data)
+            XCTAssertEqual(try ForgeLogStreamEvent(event), .done(status: expected))
+        }
+    }
+
+    func testLiveLogUsesCodedRefusals() async {
+        let job = makeJob(run: makeRun())
+        let cases: [(String, ForgeError)] = [
+            (#"{"status":"deleted","code":"access_revoked"}"#, .unauthorized("Access to this job's log was revoked.")),
+            (#"{"status":"success","code":"deleted"}"#, .notFound),
+            (#"{"status":"deleted","code":"future_code"}"#, .invalidResponse),
+            (#"{"status":"running"}"#, .invalidResponse),
+        ]
+        for (data, expected) in cases {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("jobs/j-build-2/log/stream", status: 200, body: "event: done\ndata: \(data)\n\n")
+            do {
+                for try await _ in makeGitboy().liveLog(of: job) {
+                    XCTFail("A refusal cannot finish a job.")
+                }
+                XCTFail("Expected a stream refusal.")
+            } catch {
+                XCTAssertEqual(error as? ForgeError, expected)
+            }
+            XCTAssertEqual(StubURLProtocol.requests.count, 1)
+        }
+    }
+
     func testSSEParserFinishFlushesAnEventWithNoDispatchingBlankLine() throws {
         // A server that closes right after its last event leaves the final
         // `data:` line undelivered until the reader flushes the parser.
@@ -549,6 +585,11 @@ extension ForgeRunsTests {
         let cases: [(Int, String, ForgeError)] = [
             (200, "event: done\ndata: {\"status\":\"access_revoked\"}", .unauthorized("Access to this pipeline was revoked.")),
             (200, "event: done\ndata: {\"status\":\"deleted\"}", .notFound),
+            (200, "event: done\ndata: " + #"{"status":"success","code":"access_revoked"}"#,
+             .unauthorized("Access to this pipeline was revoked.")),
+            (200, "event: done\ndata: " + #"{"status":"access_revoked","code":"deleted"}"#, .notFound),
+            (403, #"{"code":"token_scope_required","error":"Denied"}"#, .missingScope("")),
+            (403, #"{"code":"token_scope_required","error":"Token requires read:repo"}"#, .missingScope("read:repo")),
             (401, #"{"error":"Signed out."}"#, .unauthorized("Signed out.")),
         ]
         for (status, body, expected) in cases {

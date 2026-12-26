@@ -250,7 +250,7 @@ public enum ForgeError: Error, Equatable, Sendable, LocalizedError {
     case invalidHost
     case notSignedIn
     case unauthorized(String)          // 401, or 403 that is not a scope problem; message from server
-    case missingScope(String)          // e.g. "read:issue" (gitboy 403 "Token requires read:issue")
+    case missingScope(String)          // Empty when the host does not identify a single scope.
     case notFound
     case rateLimited(until: Date?)
     case conflict(String)              // 409 with server message
@@ -269,6 +269,7 @@ public enum ForgeError: Error, Equatable, Sendable, LocalizedError {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "The server rejected this token." : trimmed
         case .missingScope(let scope):
+            if scope.isEmpty { return "Your token is missing a required scope." }
             return "Your token needs the \(scope) scope."
         case .notFound:
             return "That item wasn't found. It may have been deleted, or your token can't see it."

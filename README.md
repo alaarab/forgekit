@@ -257,6 +257,26 @@ swift run --package-path Examples/ForgeUIDemo ReviewDemo
 swift run --package-path Examples/ForgeUIDemo BuildDemo
 ```
 
+## gitboy errors
+
+Swift and Kotlin use gitboy's `code` to identify a missing token scope and
+to handle device sign-in. A 403 with `token_scope_required` produces
+`missingScope` in Swift and `MissingScope` in Kotlin. For display, ForgeKit
+uses `required_scope` when supplied, then a scope name in a message such as
+`Token requires read:issue`. If neither gives a name, the scope is empty
+and the error still identifies a missing permission.
+
+In Swift, a 409 with `pr_head_changed` or `pr_target_changed` during a merge
+returns `.headMoved`. A blocked merge keeps all nonempty reasons from `details`.
+Starting an agent session can return a 429 for the active session limit
+(`.conflict`) or for throttling (`.rateLimited`, with `Retry-After` when
+available). Live logs and pipeline watches read `code` on terminal events
+for revoked access and deletion.
+
+Unknown HTTP error codes keep the usual HTTP status handling. Only responses
+without a code use the older message checks, device `error`, or stream
+`status` to recognize these conditions.
+
 ## Contract fixtures
 
 [Fixtures](Fixtures/README.md) records the JSON responses ForgeKit decodes and
@@ -266,7 +286,7 @@ and the Kotlin fixture tests read the same files.
 Run `node scripts/check-contract.mjs --self-test` with Node 20 or newer. gitboy
 CI can check responses from a seeded instance with `--base-url` or from saved
 answers with `--offline`. The checker compares required paths and JSON types
-and reports which fields or matched error messages changed.
+and reports changes to required fields and stable error codes.
 
 ## Watch runs and agent sessions
 

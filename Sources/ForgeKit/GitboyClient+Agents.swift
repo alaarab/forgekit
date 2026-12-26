@@ -202,14 +202,16 @@ extension GitboyClient {
         let (data, http) = try await transport.send(Self.agentSessionsPath(issue), method: "POST",
                                                     body: payload, bearer: bearer, validate: false)
         guard (200..<300).contains(http.statusCode) else {
-            // 429 here is the requester's own limit of sessions running at
-            // once, in the server's words. It is not request throttling, and
-            // waiting a moment does not fix it.
-            let message = GitboyTransport.message(from: data)
-            if http.statusCode == 429, !message.isEmpty {
-                throw ForgeError.conflict(message)
+            let failure = GitboyFailure(data)
+            if http.statusCode == 429 {
+                // Older servers used a nonempty 429 body for the session cap.
+                let limit = failure.code.map { $0 == "agent_session_limit" } ?? !failure.message.isEmpty
+                if limit {
+                    throw ForgeError.conflict(failure.message.isEmpty
+                        ? "You have reached the active session limit." : failure.message)
+                }
             }
-            throw GitboyTransport.error(status: http.statusCode, headers: http, data: data)
+            throw failure.error(status: http.statusCode, headers: http)
         }
         return try session(from: data, issue: issue)
     }

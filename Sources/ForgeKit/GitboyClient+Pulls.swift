@@ -209,6 +209,7 @@ struct GitboyPullDTO: Decodable, Sendable {
     let headSHA: String?
     let reviews: [GitboyReviewDTO]?
     let reviewDecision: String?
+    let hasReviewDecision: Bool
     let status: String?
     let mergeBlockers: [String]?
     let checks: [GitboyCheckDTO]?
@@ -257,6 +258,7 @@ struct GitboyPullDTO: Decodable, Sendable {
         headSHA = c.lenient(.headSHA)
         reviews = c.lenient(.reviews)
         reviewDecision = c.lenient(.reviewDecision)
+        hasReviewDecision = c.contains(.reviewDecision)
         status = c.lenient(.status)
         mergeBlockers = c.lenient(.mergeBlockers)
         checks = c.lenient(.checks)
@@ -329,15 +331,14 @@ extension GitboyPullDTO {
     /// `GitHub's reviewDecision from gitboy's reviews: each reviewer's latest verdict
     /// on the head commit, the author's own left out.` (git-host-gitboy.ts)
     ///
-    /// A newer gitboy sends `review_decision` outright; that is taken at its word
-    /// and only falls back to the derivation for a word this client doesn't know.
+    /// A present `review_decision` can explicitly report no decision.
     var forgeReviewDecision: ForgeReviewDecision? {
-        if let raw = reviewDecision?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            switch raw.uppercased() {
+        if hasReviewDecision {
+            switch reviewDecision?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
             case "APPROVED": return .approved
             case "CHANGES_REQUESTED": return .changesRequested
             case "REVIEW_REQUIRED": return .reviewRequired
-            default: break
+            default: return nil
             }
         }
         let head = headSHA ?? ""
@@ -481,25 +482,15 @@ extension GitboyClient {
             return try .confirmed(merged: response.merged, sha: response.mergeCommitSHA,
                                   message: GitboyTransport.message(from: data))
         }
-        let error = GitboyTransport.error(status: http.statusCode, headers: http, data: data)
-        guard case .conflict(let message) = error else { throw error }
-
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let details = ((json?["details"] as? [Any]) ?? []).compactMap { $0 as? String }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        // A branch that moved is named in gitboy's top-level message alone; a
-        // blocked merge is a message plus `details`. The words inside a blocker
-        // ("The head branch is behind main") say nothing about a moved branch.
-        let movedPrefixes = ["pull request head changed", "pull request target changed"]
-        let lowered = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if movedPrefixes.contains(where: { lowered.hasPrefix($0) }) {
-            return .headMoved
+        let failure = GitboyFailure(data)
+        guard http.statusCode == 409 else {
+            throw failure.error(status: http.statusCode, headers: http)
         }
-        if !details.isEmpty {
-            return .refused(Array(details.prefix(10)))
+        if failure.headChanged || failure.targetChanged { return .headMoved }
+        if !failure.details.isEmpty {
+            return .refused(failure.details)
         }
-        return .refused([message.isEmpty ? "gitboy says it can't be merged yet." : message])
+        return .refused([failure.message.isEmpty ? "gitboy says it can't be merged yet." : failure.message])
     }
 
     /// The pull request's target commit, read for a rebase merge that must pin
@@ -532,15 +523,11 @@ extension GitboyClient {
                                                            method: "POST", body: data, bearer: bearer,
                                                            validate: false)
         if (200..<300).contains(http.statusCode) { return }
-        let error = GitboyTransport.error(status: http.statusCode, headers: http, data: responseData)
-        guard case .conflict(let message) = error else { throw error }
-        // The same 409 also covers a closed pull request; only a head that moved
-        // is the "reload and review again" case, worded for the screen.
-        let lowered = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowered.hasPrefix("pull request head changed") {
+        let failure = GitboyFailure(responseData)
+        if http.statusCode == 409, failure.headChanged {
             throw ForgeError.conflict("The branch moved. Reload before reviewing.")
         }
-        throw error
+        throw failure.error(status: http.statusCode, headers: http)
     }
 }
 
