@@ -30,7 +30,8 @@ public enum GitboySignInError: Error, Equatable, Sendable, LocalizedError {
 }
 
 /// Step 1's response: what to show the user and how fast to poll.
-public struct GitboyDeviceCode: Codable, Equatable, Sendable {
+public struct GitboyDeviceCode: Codable, Equatable, Sendable, CustomStringConvertible {
+    public var description: String { "GitboyDeviceCode(expiresIn: \(expiresIn))" }
     public let deviceCode: String
     public let userCode: String
     public let verificationURI: URL
@@ -89,7 +90,7 @@ public struct GitboyDeviceFlow: Sendable {
     /// A sign-in answer is a few hundred bytes; anything past this is not one.
     public static let responseLimit = 64 * 1024
 
-    private let transport: GitboyTransport
+    let transport: GitboyTransport
 
     public init(host: ForgeHost, session: URLSession = GitHubHTTPTransport.privateSession(),
                 clientName: String = GitboyDeviceFlow.clientName,
@@ -115,10 +116,17 @@ public struct GitboyDeviceFlow: Sendable {
     /// host and port, with no credentials in the link). A page anywhere else
     /// would have the person approve a code on a site they did not choose.
     public func requestCode() async throws -> GitboyDeviceCode {
-        let body = try JSONSerialization.data(withJSONObject: [
+        try await requestCode(renewable: false)
+    }
+
+    /// Opt in to renewal when the client can persist the complete credential.
+    public func requestCode(renewable: Bool) async throws -> GitboyDeviceCode {
+        var fields: [String: Any] = [
             "client_name": clientName,
             "scopes": scopes,
-        ])
+        ]
+        if renewable { fields["renewable"] = true }
+        let body = try JSONSerialization.data(withJSONObject: fields)
         let (data, http) = try await transport.send("auth/device/code", method: "POST",
                                                     body: body, bearer: nil, validate: false,
                                                     limit: Self.responseLimit)
@@ -164,7 +172,7 @@ public struct GitboyDeviceFlow: Sendable {
                   !response.accessToken.isEmpty else {
                 throw ForgeError.invalidResponse
             }
-            return .authorized(credential(from: response))
+            return .authorized(try response.credential(host: transport.host, source: .deviceFlow))
         case 400:
             guard let failure = try? JSONDecoder().decode(GitboyDeviceFailure.self, from: data) else {
                 throw ForgeError.invalidResponse
@@ -216,28 +224,47 @@ public struct GitboyDeviceFlow: Sendable {
         }
         return .expired
     }
-
-    private func credential(from response: GitboyTokenResponse) -> ForgeCredential {
-        ForgeCredential(host: transport.host,
-                        token: response.accessToken,
-                        user: response.user?.forgeUser(host: transport.host),
-                        scopes: (response.scope ?? "").split(separator: " ").map(String.init),
-                        expiresAt: ISO8601Dates.parse(response.expiresAt),
-                        source: .deviceFlow)
-    }
 }
 
-private struct GitboyTokenResponse: Decodable {
+struct GitboyTokenResponse: Decodable {
     let accessToken: String
+    let tokenType: String?
     let scope: String?
     let expiresAt: String?
+    let expiresIn: Int?
+    let refreshToken: String?
+    let refreshExpiresAt: String?
     let user: GitboyUserDTO?
 
     enum CodingKeys: String, CodingKey {
         case accessToken = "access_token"
+        case tokenType = "token_type"
         case scope
         case expiresAt = "expires_at"
+        case expiresIn = "expires_in"
+        case refreshToken = "refresh_token"
+        case refreshExpiresAt = "refresh_expires_at"
         case user
+    }
+
+    func credential(host: ForgeHost, source: ForgeCredential.Source) throws -> ForgeCredential {
+        let serverEnd = ISO8601Dates.parse(expiresAt)
+        let accessEnd = expiresIn.map { Date().addingTimeInterval(Double($0)) } ?? serverEnd
+        let refreshEnd = ISO8601Dates.parse(refreshExpiresAt)
+        guard !accessToken.isEmpty, accessToken.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw ForgeError.invalidResponse
+        }
+        if let refreshToken {
+            guard (1...200).contains(refreshToken.utf8.count), refreshToken.utf8.allSatisfy({ (33...126).contains($0) }),
+                  tokenType == "Bearer", scope != nil, accessEnd != nil, refreshEnd != nil,
+                  user?.username.isEmpty == false else {
+                throw ForgeError.invalidResponse
+            }
+        }
+        return ForgeCredential(host: host, token: accessToken, user: user?.forgeUser(host: host),
+                               scopes: (scope ?? "").split(separator: " ").map(String.init),
+                               expiresAt: accessEnd, source: source, refreshToken: refreshToken,
+                               refreshExpiresAt: refreshEnd, serverExpiresAt: serverEnd)
     }
 }
 

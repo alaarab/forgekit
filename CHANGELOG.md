@@ -4,6 +4,10 @@
 
 ### Added
 
+- Swift and Kotlin credentials report approaching expiry. gitboy clients
+  share automatic refreshes and save rotating grants with the account.
+- Sign in to gitboy in the system browser with PKCE and a custom-scheme
+  callback. Older instances keep device sign-in.
 - `ForgeUI` adds themeable SwiftUI views for unified diffs, Markdown,
   highlighted source, and job logs. Logs show ANSI colors, collapse groups,
   and can follow a live job. The parsers also work on Linux.

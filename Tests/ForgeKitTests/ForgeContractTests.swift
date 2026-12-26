@@ -123,9 +123,32 @@ final class ForgeContractTests: XCTestCase {
                 return Token(name: token.name, scopes: token.scopes, expiresAt: token.expiresAt)
             },
             "device-code": { try await flow.requestCode() },
+            "oauth-authorize": {
+                let browser = try await SessionTests.browser(flow)
+                return Approval(userCode: browser.userCode, approvalURL: browser.approvalURL,
+                                expiresIn: browser.expiresIn)
+            },
+            "oauth-code": {
+                try Fixture.stub("gitboy/oauth-authorize")
+                let browser = try await SessionTests.browser(flow)
+                let state = try SessionTests.fields(0)["state"]
+                let callback = try SessionTests.callback(state: XCTUnwrap(state))
+                return try await browser.complete(callback: callback)
+            },
+            "oauth-refresh": {
+                try await SessionTests.client().currentCredential()
+            },
+            "oauth-invalid-grant": {
+                do {
+                    _ = try await SessionTests.client().currentCredential()
+                    throw ForgeError.invalidResponse
+                } catch ForgeSessionError.refreshRefused {
+                    return ["reason": "refreshRefused"]
+                }
+            },
             "error-sign-in": { try await Self.refusal { _ = try await client.currentUser() } },
         ]
-        for name in ["token", "authorization-pending", "slow-down", "access-denied", "expired-token", "invalid-grant"] {
+        for name in ["token", "renewable", "authorization-pending", "slow-down", "access-denied", "expired-token", "invalid-grant"] {
             cases["device-" + name] = { try await Poll(flow.poll(deviceCode: "device-1")) }
         }
         return Dictionary(uniqueKeysWithValues: cases.map { ("gitboy/" + $0.key, $0.value) })
@@ -290,4 +313,10 @@ private struct Poll: Encodable {
         case .denied: self.kind = "denied"
         }
     }
+}
+
+private struct Approval: Encodable {
+    let userCode: String
+    let approvalURL: URL
+    let expiresIn: Int
 }

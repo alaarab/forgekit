@@ -23,8 +23,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import java.io.IOException
 
 internal val forgeJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -45,6 +47,9 @@ internal fun String?.instant(): Instant? = this?.let { runCatching { Instant.par
 internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClient) {
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
+    private val grants = http.newBuilder().retryOnConnectionFailure(false)
+        .callTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
+
     suspend fun send(
         path: List<String>, token: String?, method: String = "GET", query: Map<String, String?> = emptyMap(),
         body: JsonObject? = null, accept: String = "application/json", limit: Long = 16L * 1024 * 1024,
@@ -54,6 +59,7 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
             path.forEach { addPathSegment(segment(it)) }
             query.forEach { (name, value) -> if (value != null) addQueryParameter(name, value) }
         }.build()
+        val grant = path == listOf("auth", "oauth", "token")
         var request = Request.Builder().url(url).header("Accept", accept).apply {
             if (host.kind == ForgeKind.github) header("X-GitHub-Api-Version", "2022-11-28")
             if (token != null) header("Authorization", "Bearer $token")
@@ -62,7 +68,7 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
                 "POST", "PATCH", "PUT" -> payload.toRequestBody(jsonMediaType)
                 else -> null
             }
-            method(method, requestBody)
+            method(method, if (grant && requestBody != null) GrantBody(requestBody) else requestBody)
         }.build()
         var signedDownload = false
         repeat(6) {
@@ -86,11 +92,12 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
 
     private suspend fun execute(request: Request, limit: Long): ForgeResponse =
         suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
+            val grant = request.body as? GrantBody
+            val call = (if (grant == null) http else grants).newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(e)
+                    continuation.resumeWithException(if (grant?.sent == false) GrantNotSent(e) else e)
                 }
 
                 override fun onResponse(call: Call, response: Response) {
@@ -113,7 +120,23 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
     }
 }
 
+internal class GrantNotSent(cause: IOException) : IOException("Could not connect to renew the grant.", cause)
+
+private class GrantBody(private val body: RequestBody) : RequestBody() {
+    @Volatile var sent = false
+        private set
+    override fun isOneShot() = true
+    override fun contentType() = body.contentType()
+    override fun contentLength() = body.contentLength()
+    override fun writeTo(sink: BufferedSink) {
+        sent = true
+        body.writeTo(sink)
+    }
+}
+
 internal data class ForgeResponse(val status: Int, val headers: Headers, val body: String, val url: HttpUrl) {
+    override fun toString(): String = "ForgeResponse(status=$status)"
+
     fun json(): JsonElement = try {
         forgeJson.parseToJsonElement(body)
     } catch (_: SerializationException) {

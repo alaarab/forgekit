@@ -37,6 +37,25 @@ class CredentialStoreTest {
     }
 
     @Test
+    fun replacingAGrantPreservesTheDefaultAndRejectsStaleWriters() = runBlocking {
+        val file = MemoryFile()
+        val keys = MemoryKeys()
+        val host = ForgeHost.gitboy("gitboy.example.com")
+        val store = AndroidKeystoreCredentialStore("test", file, keys)
+        val first = ForgeCredential(host, "first", ForgeUser("one"), refreshToken = "grant")
+        val second = ForgeCredential(host, "second", ForgeUser("two"))
+        val marker = first.copy(refreshInProgress = "pending", refreshStartedAt = "2026-01-01T00:00:00Z")
+        store.save(first)
+        store.save(second)
+        store.replace(first, marker)
+        val reopened = AndroidKeystoreCredentialStore("test", file, keys)
+        assertEquals(marker, reopened.read(first.account()))
+        assertEquals(second, reopened.read(host))
+        assertFailsWith<java.io.IOException> { reopened.replace(first, null) }
+        assertEquals(marker, reopened.read(first.account()))
+    }
+
+    @Test
     fun failedWritesAndTemporaryKeyOutagesKeepTheLastCommittedAccountAfterRestart() = runBlocking {
         val file = MemoryFile()
         val keys = MemoryKeys()

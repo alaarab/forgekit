@@ -339,6 +339,36 @@ extension ForgeRunsTests {
         XCTAssertTrue(try XCTUnwrap(ForgeHeaderRecorder.requests.last).url.hasSuffix("?offset=3"))
     }
 
+    func testRotatedLogResumesAtTheAcknowledgedOffset() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let credential = SessionTests.valid()
+        let account = ForgeAccountID(credential)
+        try store.save(credential, for: account)
+        let client = GitboyClient(credential: credential, store: store, session: StubURLProtocol.session())
+        StubURLProtocol.stub("/log/stream", status: 200, body: """
+        event: log
+        id: 3
+        data: {"offset":0,"text":"abc"}
+
+        event: done
+        data: {"status":"access_revoked"}
+        """, beforeResponse: { try? store.save(SessionTests.valid(rotated: true), for: account) })
+        StubURLProtocol.stub("/log/stream", status: 200, body: """
+        event: log
+        id: 6
+        data: {"offset":3,"text":"def"}
+
+        event: done
+        data: {"status":"success"}
+        """)
+        var events: [ForgeLogEvent] = []
+        for try await event in client.liveLog(of: makeJob(run: makeRun())) { events.append(event) }
+        XCTAssertEqual(events, [.text("abc"), .text("def"), .finished(.success)])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+        XCTAssertTrue(StubURLProtocol.requests.last?.url.hasSuffix("?offset=3") == true)
+        XCTAssertTrue(StubURLProtocol.headers.last?["Authorization"] == "Bearer fixture-access-2")
+    }
+
     func testChangingTokensEndsTheActiveLogAndChangesItsSource() async throws {
         let client = makeGitboy()
         let job = makeJob(run: makeRun())
@@ -564,6 +594,39 @@ extension ForgeRunsTests {
             }
             XCTAssertEqual(StubURLProtocol.requests.count, 1)
         }
+    }
+
+    func testRotatedWatchResumesAtTheLastEventID() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let credential = SessionTests.valid()
+        let account = ForgeAccountID(credential)
+        try store.save(credential, for: account)
+        let client = GitboyClient(credential: credential, store: store, session: StubURLProtocol.session())
+        StubURLProtocol.stub(eventsRoute, status: 200, body: """
+        event: pipeline
+        id: initial
+        data: {"iid":7,"status":"running","jobs":[]}
+
+        event: done
+        data: {"status":"access_revoked"}
+        """, beforeResponse: { try? store.save(SessionTests.valid(rotated: true), for: account) })
+        StubURLProtocol.stub(eventsRoute, status: 200, body: """
+        event: pipeline
+        id: final
+        data: {"iid":7,"status":"success","jobs":[]}
+
+        event: done
+        data: {"status":"success"}
+        """)
+        var statuses: [ForgeRunStatus] = []
+        for try await detail in client.watch(makeRun(), poller: ForgePoller(sleep: { _ in })) {
+            statuses.append(detail.run.status)
+        }
+        XCTAssertEqual(statuses, [.running, .success])
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+        let resume = StubURLProtocol.headers.last?.first { $0.key.lowercased() == "last-event-id" }
+        XCTAssertEqual(resume?.value, "initial")
+        XCTAssertTrue(StubURLProtocol.headers.last?["Authorization"] == "Bearer fixture-access-2")
     }
 
     func testWatchReconnectsAfterEOFWithTheLastEventID() async throws {

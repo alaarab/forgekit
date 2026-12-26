@@ -225,7 +225,7 @@ extension GitboyClient {
         guard let dto = try? JSONDecoder().decode(GitboyIssueDTO.self, from: data) else {
             throw ForgeError.invalidResponse
         }
-        let comments = await forgeComments(base: base, bearer: bearer)
+        let comments = try await forgeComments(base: base, bearer: bearer)
         guard let issue = dto.forgeIssue(repo: repo, fallbackComments: comments.count) else {
             throw ForgeError.invalidResponse
         }
@@ -293,8 +293,8 @@ extension GitboyClient {
 extension GitboyClient {
     /// The oldest-first first page of comments. A server that refuses the
     /// comments endpoint must not hide the issue itself, so failure is "none".
-    func forgeComments(base: String, bearer: String) async -> [ForgeComment] {
-        guard let (data, _) = try? await transport.send(base + "/comments", bearer: bearer),
+    func forgeComments(base: String, bearer: GitboyBearer) async throws -> [ForgeComment] {
+        guard let data = try await transport.optionalData(base + "/comments", bearer: bearer),
               let page = try? JSONDecoder().decode(GitboyPage<GitboyIssueCommentDTO>.self, from: data) else {
             return []
         }
@@ -358,7 +358,7 @@ extension GitboyClient {
         "\(repoPath(issue.repo))/issues/\(issue.number)"
     }
 
-    private func repositoryLabels(_ repo: ForgeRepo, bearer: String) async throws -> [GitboyIssueLabelDTO] {
+    private func repositoryLabels(_ repo: ForgeRepo, bearer: GitboyBearer) async throws -> [GitboyIssueLabelDTO] {
         let (data, _) = try await transport.send(Self.repoPath(repo) + "/labels", bearer: bearer)
         guard let labels = try? JSONDecoder().decode([GitboyIssueLabelDTO].self, from: data) else {
             throw ForgeError.invalidResponse
@@ -367,7 +367,7 @@ extension GitboyClient {
     }
 
     private func writeIssueTriage(_ issue: ForgeIssue, suffix: String = "", method: String,
-                                  fields: [String: Any], bearer: String) async throws -> ForgeIssue {
+                                  fields: [String: Any], bearer: GitboyBearer) async throws -> ForgeIssue {
         let payload = try JSONSerialization.data(withJSONObject: fields)
         let (data, _) = try await transport.send(Self.issuePath(issue) + suffix,
                                                  method: method, body: payload, bearer: bearer)

@@ -8,9 +8,14 @@ import kotlinx.serialization.json.put
 
 /** Authenticated client for either provider. Create a new client when the account changes. */
 class ForgeClient internal constructor(
-    private val credential: ForgeCredential,
+    credential: ForgeCredential,
     private val http: ForgeHttp,
-) : Forge {
+    store: ForgeCredentialStore? = null,
+    onExpiry: ((Instant) -> Unit)? = null,
+) : Forge, AutoCloseable {
+    constructor(credential: ForgeCredential, store: ForgeCredentialStore?, onExpiry: ((Instant) -> Unit)? = null) :
+        this(credential, ForgeHttp(credential.host), store, onExpiry)
+
     constructor(credential: ForgeCredential) : this(credential, ForgeHttp(credential.host))
 
     override val host: ForgeHost = credential.host
@@ -24,6 +29,13 @@ class ForgeClient internal constructor(
     init {
         require(http.host == host)
     }
+
+    private val session = ForgeSession(credential, http, store, onExpiry)
+
+    /** Returns the credential after any due renewal. */
+    suspend fun currentCredential(): ForgeCredential = session.credential()
+
+    override fun close() = session.close()
 
     override suspend fun currentUser(): ForgeUser = mapUser(request(listOf("user")).json().obj(), host)
 
@@ -43,8 +55,9 @@ class ForgeClient internal constructor(
     /** Finds the scope and expiry of a pasted gitboy token when the server identifies it uniquely. */
     suspend fun tokenInfo(): ForgeTokenInfo? {
         if (!gitboy) throw ForgeError.Unsupported("Token metadata is only available on gitboy.")
-        val suffix = credential.token.takeLast(8)
-        val response = request(listOf("user", "tokens"))
+        val (response, token) = authorized { http.send(listOf("user", "tokens"), it) }
+        if (response.status !in 200..299) throw response.error(host.kind)
+        val suffix = token.takeLast(8)
         val row = response.json().rows().singleOrNull { it.text("last_eight") == suffix } ?: return null
         return ForgeTokenInfo(row.nonEmpty("name"), row.strings("scopes"), row.date("expires_at"))
     }
@@ -116,7 +129,7 @@ class ForgeClient internal constructor(
 
     override suspend fun log(job: ForgeJob): String {
         val path = jobPath(job) + if (gitboy) "log" else "logs"
-        val response = http.send(path, credential.token, accept = "text/plain", signedLog = !gitboy)
+        val (response, _) = authorized { http.send(path, it, accept = "text/plain", signedLog = !gitboy) }
         if (response.status !in 200..299) throw response.error(host.kind)
         return response.body
     }
@@ -243,12 +256,22 @@ class ForgeClient internal constructor(
         else request(path + "subscription", "DELETE", notifications = true)
     }
 
+    private suspend fun authorized(send: suspend (String) -> ForgeResponse): Pair<ForgeResponse, String> {
+        val credential = currentCredential()
+        val response = send(credential.token)
+        if (response.status == 401 && gitboy && credential.refreshToken != null) {
+            val next = session.credential(rejected = credential.token)
+            if (next.token != credential.token) return send(next.token) to next.token
+        }
+        return response to credential.token
+    }
+
     private suspend fun request(
         path: List<String>, method: String = "GET", query: Map<String, String?> = emptyMap(),
         body: JsonObject? = null, accept: String = "application/json",
         runners: Boolean = false, notifications: Boolean = false, acceptsNotModified: Boolean = false,
     ): ForgeResponse {
-        val response = http.send(path, credential.token, method, query, body, accept)
+        val (response, _) = authorized { http.send(path, it, method, query, body, accept) }
         if (response.status !in 200..299 && !(acceptsNotModified && response.status == 304)) {
             throw response.error(host.kind, runners, notifications)
         }
@@ -317,6 +340,8 @@ class ForgeClient internal constructor(
 
     private inline fun <T> optional(fallback: T, block: () -> T): T = try {
         block()
+    } catch (error: ForgeSessionError) {
+        throw error
     } catch (_: java.io.IOException) {
         fallback
     }

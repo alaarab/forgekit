@@ -1,9 +1,10 @@
 import Foundation
 
 /// A saved sign-in for a forge account.
-public struct ForgeCredential: Codable, Equatable, Sendable {
+public struct ForgeCredential: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public enum Source: String, Codable, Sendable {
         case deviceFlow
+        case authorizationCode
         case pastedToken
     }
 
@@ -11,17 +12,46 @@ public struct ForgeCredential: Codable, Equatable, Sendable {
     public let token: String
     public let user: ForgeUser?
     public let scopes: [String]
+    /// Local deadline calculated from the lifetime at receipt when available.
     public let expiresAt: Date?
+    public let serverExpiresAt: Date?
     public let source: Source
+    public let refreshToken: String?
+    public let refreshExpiresAt: Date?
+    /// A single-use grant was checked out and its replacement has not been saved.
+    public private(set) var refreshInProgress: UUID?
+    public private(set) var refreshStartedAt: Date?
+
+    public var description: String { "ForgeCredential(\(source))" }
+    public var debugDescription: String { description }
+
+    public func isExpired(at date: Date = Date()) -> Bool {
+        expiresAt.map { $0 <= date } ?? false
+    }
+
+    public func expiresSoon(within seconds: TimeInterval = 60, at date: Date = Date()) -> Bool {
+        expiresAt.map { $0.timeIntervalSince(date) <= max(0, seconds) } ?? false
+    }
+
+    func checkingOutGrant(owner: UUID, at date: Date = Date()) -> Self {
+        var marker = self
+        marker.refreshInProgress = owner
+        marker.refreshStartedAt = date
+        return marker
+    }
 
     public init(host: ForgeHost, token: String, user: ForgeUser?, scopes: [String],
-                expiresAt: Date?, source: Source) {
+                expiresAt: Date?, source: Source, refreshToken: String? = nil,
+                refreshExpiresAt: Date? = nil, serverExpiresAt: Date? = nil) {
         self.host = host
         self.token = token
         self.user = user
         self.scopes = scopes
         self.expiresAt = expiresAt
+        self.serverExpiresAt = serverExpiresAt
         self.source = source
+        self.refreshToken = refreshToken
+        self.refreshExpiresAt = refreshExpiresAt
     }
 }
 
@@ -53,6 +83,9 @@ public protocol ForgeCredentialStoring: Sendable {
     /// Selects a saved account as the default until another account is saved or selected.
     func setDefault(_ account: ForgeAccountID) throws
 
+    /// Replace only the expected generation. A nil replacement signs out that account.
+    func replace(_ expected: ForgeCredential, with replacement: ForgeCredential?) throws
+
     // Original requirements remain available to single-account conformers.
     func save(_ credential: ForgeCredential) throws
     func read(_ host: ForgeHost) -> ForgeCredentialStore.ReadResult
@@ -62,6 +95,16 @@ public protocol ForgeCredentialStoring: Sendable {
 
 // Keep conformers that implement the original single-account API working.
 public extension ForgeCredentialStoring {
+    func replace(_ expected: ForgeCredential, with replacement: ForgeCredential?) throws {
+        let account = ForgeAccountID(expected)
+        guard credential(for: account) == .found(expected) else { throw ForgeSessionError.storage }
+        if let replacement {
+            try save(replacement, for: account)
+        } else {
+            try remove(account)
+        }
+    }
+
     func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
         try validateCredential(credential, for: account)
         guard ForgeAccountID(credential) == account,
@@ -146,6 +189,10 @@ protocol AccountCredentialStoring: ForgeCredentialStoring {
 }
 
 extension AccountCredentialStoring {
+    public func replace(_ expected: ForgeCredential, with replacement: ForgeCredential?) throws {
+        try accountStore.replace(expected, with: replacement)
+    }
+
     public func save(_ credential: ForgeCredential, for account: ForgeAccountID) throws {
         try accountStore.save(credential, for: account)
     }
@@ -202,6 +249,7 @@ public enum ForgeCredentialStore {
 struct CredentialItem {
     let key: String
     let priority: UInt64
+    var revision: String? = nil
 
     var account: ForgeAccountID? {
         guard let separator = key.firstIndex(of: "|"),
@@ -241,10 +289,13 @@ protocol CredentialItems: Sendable {
     func update(_ item: CredentialItem, credential: ForgeCredential?,
                 accessibility: ForgeKeychainAccessibility) throws -> Bool
     func delete(_ key: String) throws
+    func delete(_ item: CredentialItem) throws
     func finishMigration(of account: ForgeAccountID) throws
 }
 
 extension CredentialItems {
+    func delete(_ item: CredentialItem) throws { try delete(item.key) }
+
     func finishMigration(of account: ForgeAccountID) throws {
         try delete(account.host.id)
     }
@@ -276,6 +327,25 @@ struct AccountCredentialStore: Sendable {
             }
             if !account.login.isEmpty {
                 try backend.delete(ForgeAccountID(host: account.host, login: "").key)
+            }
+        }
+    }
+
+    func replace(_ expected: ForgeCredential, with replacement: ForgeCredential?) throws {
+        let account = ForgeAccountID(expected)
+        try Self.lock.withLock {
+            // Take the revision before comparing the data. A concurrent writer
+            // then invalidates the conditional Keychain update or delete.
+            guard let item = try backend.list(legacy: false).first(where: { $0.key == account.key }),
+                  backend.read(account.key) == .found(expected) else { throw ForgeSessionError.storage }
+            guard let replacement else {
+                try removeAccount(account, matching: item)
+                return
+            }
+            try validateCredential(replacement, for: account)
+            // Keep the account's priority, including changes made during the exchange.
+            guard try backend.update(item, credential: replacement, accessibility: accessibility) else {
+                throw ForgeSessionError.storage
             }
         }
     }
@@ -363,7 +433,7 @@ struct AccountCredentialStore: Sendable {
         }
     }
 
-    private func removeAccount(_ account: ForgeAccountID) throws {
+    private func removeAccount(_ account: ForgeAccountID, matching item: CredentialItem? = nil) throws {
         // Clear a matching legacy copy first so it cannot reappear after removal.
         switch backend.read(account.host.id) {
         case .found(let legacy):
@@ -375,7 +445,7 @@ struct AccountCredentialStore: Sendable {
         case .locked, .unavailable:
             throw ForgeError.validation("The older credential could not be read.")
         }
-        try backend.delete(account.key)
+        if let item { try backend.delete(item) } else { try backend.delete(account.key) }
     }
 
     private func nextItem(for account: ForgeAccountID) throws -> CredentialItem {

@@ -8,9 +8,12 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
+import java.time.Duration
+import java.time.Instant
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -28,9 +31,19 @@ data class ForgeCredential(
     val scopes: List<String> = emptyList(),
     val expiresAt: String? = null,
     val source: Source = Source.personalToken,
+    val refreshToken: String? = null,
+    val refreshExpiresAt: String? = null,
+    val refreshInProgress: String? = null,
+    val refreshStartedAt: String? = null,
+    val serverExpiresAt: String? = null,
 ) {
     @Serializable
-    enum class Source { personalToken, deviceFlow }
+    enum class Source { personalToken, deviceFlow, authorizationCode }
+
+    fun isExpired(at: Instant = Instant.now()): Boolean = expiresAt.instant()?.let { it <= at } ?: false
+
+    fun expiresSoon(withinSeconds: Long = 60, at: Instant = Instant.now()): Boolean =
+        expiresAt.instant()?.let { Duration.between(at, it) <= Duration.ofSeconds(withinSeconds.coerceAtLeast(0)) } ?: false
 
     init {
         require(token.isNotBlank() && token.none { it.isWhitespace() || it.isISOControl() }) { "Invalid forge token." }
@@ -53,6 +66,12 @@ internal fun List<ForgeCredential>.saving(credential: ForgeCredential): List<For
 }
 
 interface ForgeCredentialStore {
+    /** Override for atomic comparison when multiple clients share a store. */
+    suspend fun replace(expected: ForgeCredential, replacement: ForgeCredential?) {
+        if (read(expected.account()) != expected) throw ForgeSessionError.Storage()
+        if (replacement == null) remove(expected.account()) else save(replacement)
+    }
+
     suspend fun save(credential: ForgeCredential)
     suspend fun read(host: ForgeHost): ForgeCredential?
     suspend fun read(account: ForgeAccountID): ForgeCredential?
@@ -69,6 +88,7 @@ class CredentialStoreCorrupt : IOException("The saved forge credentials cannot b
 class CredentialStoreUnavailable(cause: Throwable) : IOException("The forge credential store is unavailable.", cause)
 
 internal interface CredentialFile {
+    fun <T> access(action: () -> T): T = action()
     fun read(): ByteArray?
     fun write(bytes: ByteArray)
     fun delete()
@@ -95,6 +115,16 @@ class AndroidKeystoreCredentialStore internal constructor(
     suspend fun reset() = storage {
         file.delete()
         keys.delete(alias)
+    }
+
+    override suspend fun replace(expected: ForgeCredential, replacement: ForgeCredential?) = update { entries ->
+        val index = entries.indexOf(expected)
+        if (index < 0 || (replacement != null && replacement.account() != expected.account())) {
+            throw ForgeSessionError.Storage()
+        }
+        entries.toMutableList().apply {
+            if (replacement == null) removeAt(index) else set(index, replacement)
+        }
     }
 
     override suspend fun save(credential: ForgeCredential) = update { entries ->
@@ -139,7 +169,7 @@ class AndroidKeystoreCredentialStore internal constructor(
 
     private suspend fun <T> storage(action: () -> T): T = withContext(Dispatchers.IO) {
         try {
-            synchronized(lock) { action() }
+            synchronized(lock) { file.access(action) }
         } catch (failure: ForgeError) {
             throw failure
         } catch (failure: CredentialStoreCorrupt) {
@@ -183,7 +213,10 @@ class AndroidKeystoreCredentialStore internal constructor(
         val plaintext = forgeJson.encodeToString(credentials).toByteArray()
         val encrypted = try { cipher.doFinal(plaintext) } finally { plaintext.fill(0) }
         check(cipher.iv.size == 12)
-        file.write(byteArrayOf(formatVersion) + cipher.iv + encrypted)
+        val record = byteArrayOf(formatVersion) + cipher.iv + encrypted
+        file.write(record)
+        // AtomicFile can report a failed rename only through a subsequent read.
+        if (!record.contentEquals(file.read())) throw IOException("Credential update was not saved.")
     }
 
     private companion object {
@@ -200,6 +233,13 @@ class AndroidKeystoreCredentialStore internal constructor(
 
 private class AndroidCredentialFile(path: File) : CredentialFile {
     private val file = AtomicFile(path)
+    private val lockFile = File(path.parentFile, path.name + ".lock")
+
+    // AtomicFile requires readers and writers to serialize across processes.
+    override fun <T> access(action: () -> T): T = RandomAccessFile(lockFile, "rw").use { handle ->
+        val lock = handle.channel.tryLock() ?: throw IOException("Credential storage is busy.")
+        try { action() } finally { lock.release() }
+    }
 
     override fun read(): ByteArray? = try {
         file.openRead().use { it.readBytes() }
