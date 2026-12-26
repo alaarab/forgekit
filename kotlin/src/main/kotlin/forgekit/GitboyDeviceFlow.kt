@@ -84,12 +84,16 @@ class GitboyDeviceFlow internal constructor(
             }
             400 -> {
                 val row = response.json().obj()
-                when (row.text("error")) {
+                val code = row.text("code")
+                when (code ?: row.text("error")) {
                     "authorization_pending" -> PollState.Pending
                     "slow_down" -> PollState.SlowDown(row.int("interval") ?: currentInterval?.coerceIn(0, Int.MAX_VALUE - 5)?.plus(5) ?: 5)
                     "expired_token", "invalid_grant" -> PollState.Expired
                     "access_denied" -> PollState.Denied
-                    else -> throw ForgeError.InvalidResponse()
+                    else -> {
+                        if (code == null) throw ForgeError.InvalidResponse()
+                        throw response.error(http.host.kind)
+                    }
                 }
             }
             else -> throw response.error(http.host.kind)

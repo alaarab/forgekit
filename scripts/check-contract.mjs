@@ -141,6 +141,32 @@ async function main() {
       const answer = selfTest ? fixture.response : offline ? await json(join(offline, name))
         : await liveAnswer(base, token, request);
       const problems = check(fixture, answer);
+      if (selfTest && fixture.legacy) {
+        const legacy = fixture.legacy;
+        assert.equal(legacy.status, answer.status);
+        assert.ok(!Object.hasOwn(legacy.body, "code"), "legacy response must omit code");
+        const oldShape = { ...fixture, required: fixture.required.filter((path) => path !== "$.code") };
+        assert.deepEqual(check(oldShape, legacy), [], "legacy response lost a required field");
+      }
+      if (selfTest && answer.status >= 400 && answer.body?.code !== undefined) {
+        const changed = structuredClone(answer);
+        if (request.path === "/api/v1/auth/device/token" && "error_description" in answer.body) {
+          assert.equal(answer.body.error, answer.body.code, "OAuth error must repeat the polling code");
+          const mismatch = structuredClone(answer);
+          mismatch.body.error = answer.body.code === "access_denied" ? "authorization_pending" : "access_denied";
+          assert.ok(check(fixture, mismatch).some((problem) => problem.startsWith("$.error: expected ")),
+            "the contract must reject a mismatched OAuth error");
+          changed.body.error_description = "Different description";
+        } else {
+          changed.body.error = "Different wording";
+        }
+        assert.deepEqual(check(fixture, changed), [], "coded responses must allow different wording");
+        changed.body.code = "unexpected_code";
+        assert.ok(check(fixture, changed).some((problem) => problem.startsWith("$.code: expected ")),
+          "the contract must match the recorded code");
+        delete changed.body.code;
+        assert.ok(check(fixture, changed).includes("$.code: missing"), "the contract must require code");
+      }
       if (selfTest && request.path === "/api/v1/user/runners" && fixture.response.status === 200) {
         const renamed = structuredClone(answer);
         const row = renamed.body[0];

@@ -6,6 +6,14 @@
   "response": {
     "status": 400,
     "body": {
+      "code": "expired_token",
+      "error": "expired_token",
+      "error_description": "This device code expired; start again"
+    }
+  },
+  "legacy": {
+    "status": 400,
+    "body": {
       "error": "expired_token",
       "error_description": "This device code expired; start again"
     }
@@ -14,11 +22,12 @@
     "kind": "expired"
   },
   "required": [
+    "$.code",
     "$.error",
     "$.error_description"
   ],
   "match": [
-    "$.error",
-    "$.error_description"
+    "$.code",
+    "$.error"
   ]
 }

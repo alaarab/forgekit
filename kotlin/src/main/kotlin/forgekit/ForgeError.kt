@@ -9,7 +9,9 @@ sealed class ForgeError(message: String, val code: String? = null) : IOException
     class Unsupported(message: String) : ForgeError(message)
     class InvalidResponse : ForgeError("The forge returned an invalid response.")
     class Unauthorized(message: String, code: String? = null) : ForgeError(message, code)
-    class MissingScope(val scope: String, code: String? = null) : ForgeError("Token requires $scope", code)
+    /** An empty scope means the server did not identify the missing permission. */
+    class MissingScope(val scope: String, code: String? = null) :
+        ForgeError(if (scope.isEmpty()) "Your token is missing a required scope." else "Token requires $scope", code)
     class NotFound(code: String? = null) : ForgeError("The requested resource was not found.", code)
     class Conflict(message: String, code: String? = null) : ForgeError(message, code)
     class RateLimited(val until: Instant?, code: String? = null) : ForgeError("The forge is rate limiting requests.", code)

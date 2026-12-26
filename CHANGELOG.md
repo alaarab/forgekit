@@ -8,7 +8,7 @@
   highlighted source, and job logs. Logs show ANSI colors, collapse groups,
   and can follow a live job. The parsers also work on Linux.
 - Share gitboy and GitHub response fixtures between Swift and Kotlin tests.
-- Check gitboy response shapes and client-facing error messages in CI with
+- Check gitboy response shapes and error codes in CI with
   the contract checker, using a live instance or recorded answers.
 - Watch CI runs through completion with `Forge.watch(run)`. gitboy streams
   pipeline events with reconnect, and GitHub and Linux poll with backoff.
@@ -46,6 +46,12 @@
 
 ### Fixed
 
+- Swift and Kotlin use gitboy error codes for missing scopes and device
+  sign-in. Swift also uses codes for moved pull request branches, agent
+  session limits, and live log and pipeline refusals. Older servers keep
+  their existing fallbacks.
+- Swift retains every merge blocker and reports an invalid response when
+  a live log ends with an unknown code or a nonterminal job status.
 - A resource from another host is refused with `invalidHost` instead of
   being read or changed on the client's own host.
 - Changing the token ends live logs and watches. It also stops a change that

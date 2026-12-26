@@ -6,6 +6,13 @@
   "response": {
     "status": 409,
     "body": {
+      "code": "conflict",
+      "error": "Pull request is closed"
+    }
+  },
+  "legacy": {
+    "status": 409,
+    "body": {
       "error": "Pull request is closed"
     }
   },
@@ -14,9 +21,10 @@
     "message": "Pull request is closed"
   },
   "required": [
+    "$.code",
     "$.error"
   ],
   "match": [
-    "$.error"
+    "$.code"
   ]
 }

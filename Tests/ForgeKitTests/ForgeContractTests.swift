@@ -14,18 +14,21 @@ final class ForgeContractTests: XCTestCase {
         XCTAssertEqual(names, Set(decoders.keys), "Every fixture must have a decoder")
         defer { StubURLProtocol.reset() }
         for name in names.sorted() {
-            StubURLProtocol.reset()
             do {
                 let fixture = try Fixture.load(name)
-                try fixture.stub()
                 let decode = try XCTUnwrap(decoders[name], name)
-                let actual = try await decode()
-                try fixture.assertModel(actual, name: name)
-                let path = URLComponents(string: fixture.request.path)?.percentEncodedPath
-                XCTAssertTrue(StubURLProtocol.requests.contains {
-                    $0.method == fixture.request.method &&
-                        URLComponents(string: $0.url)?.percentEncodedPath == path
-                }, "The client never requested \(name)")
+                let answers: [Fixture.Response?] = [fixture.response, fixture.legacy]
+                for case let answer? in answers {
+                    StubURLProtocol.reset()
+                    try fixture.stub(answer)
+                    let actual = try await decode()
+                    try fixture.assertModel(actual, name: name)
+                    let path = URLComponents(string: fixture.request.path)?.percentEncodedPath
+                    XCTAssertTrue(StubURLProtocol.requests.contains {
+                        $0.method == fixture.request.method &&
+                            URLComponents(string: $0.url)?.percentEncodedPath == path
+                    }, "The client never requested \(name)")
+                }
             } catch {
                 XCTFail("\(name): \(error)")
             }
@@ -125,6 +128,8 @@ final class ForgeContractTests: XCTestCase {
             "device-code": { try await flow.requestCode() },
             "error-sign-in": { try await Self.refusal { _ = try await client.currentUser() } },
         ]
+        cases["error-forbidden"] = cases["error-issues-scope"]
+        cases["error-agent-throttle"] = cases["error-agent-limit"]
         for name in ["token", "authorization-pending", "slow-down", "access-denied", "expired-token", "invalid-grant"] {
             cases["device-" + name] = { try await Poll(flow.poll(deviceCode: "device-1")) }
         }
@@ -219,6 +224,7 @@ final class ForgeContractTests: XCTestCase {
             switch error {
             case .unauthorized(let message): return Refusal(kind: "unauthorized", message: message)
             case .missingScope(let scope): return Refusal(kind: "missingScope", scope: scope)
+            case .rateLimited: return Refusal(kind: "rateLimited")
             case .conflict(let message): return Refusal(kind: "conflict", message: message)
             case .server(let status, let message): return Refusal(kind: "server", message: message, status: status)
             default: throw error

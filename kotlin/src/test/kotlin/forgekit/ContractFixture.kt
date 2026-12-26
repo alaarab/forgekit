@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 internal data class ContractFixture(
     val request: Request,
     val response: Response,
+    val legacy: Response? = null,
     val expected: JsonElement,
     val required: List<String>,
 ) {

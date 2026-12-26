@@ -140,22 +140,54 @@ struct GitboyTransport: Sendable {
         return request
     }
 
-    /// gitboy error bodies are `{"error": "message", "details": …}`. The 403
-    /// split matters: "Token requires read:issue" is a scope problem a screen
-    /// can offer to fix, not a revoked token.
     static func error(status: Int, headers: HTTPURLResponse, data: Data) -> ForgeError {
-        let message = Self.message(from: data)
+        GitboyFailure(data).error(status: status, headers: headers)
+    }
 
+    static func message(from data: Data) -> String {
+        GitboyFailure(data).message
+    }
+}
+
+/// Keep the discriminator separate from display text. Only legacy responses
+/// without a code can identify an error by its wording.
+struct GitboyFailure: Sendable {
+    let code: String?
+    private let requiredScope: String?
+    let message: String
+    let details: [String]
+
+    init(_ data: Data) {
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        code = json?["code"] as? String
+        requiredScope = (json?["required_scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = (json?["error_description"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = description.flatMap { $0.isEmpty ? nil : $0 }
+            ?? (json?["error"] as? String) ?? (json?["message"] as? String) ?? ""
+        message = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        details = ((json?["details"] as? [Any]) ?? []).compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    var headChanged: Bool {
+        if let code { return code == "pr_head_changed" }
+        return message.lowercased().hasPrefix("pull request head changed")
+    }
+
+    var targetChanged: Bool {
+        if let code { return code == "pr_target_changed" }
+        return message.lowercased().hasPrefix("pull request target changed")
+    }
+
+    func error(status: Int, headers: HTTPURLResponse) -> ForgeError {
         switch status {
         case 401:
             return .unauthorized(message.isEmpty ? "The server rejected this token." : message)
         case 403:
-            let prefix = "Token requires "
-            if message.hasPrefix(prefix) {
-                let scope = message.dropFirst(prefix.count)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !scope.isEmpty { return .missingScope(scope) }
-            }
+            if code == "token_scope_required" { return .missingScope(scopeName ?? "") }
+            if code == nil, let scopeName { return .missingScope(scopeName) }
             return .unauthorized(message.isEmpty ? "The server rejected this request." : message)
         case 404:
             return .notFound
@@ -170,20 +202,15 @@ struct GitboyTransport: Sendable {
             return .server(status: status, message: message.isEmpty ? "request failed" : message)
         }
     }
-}
 
-extension GitboyTransport {
-    /// The server's own sentence from an error body: OAuth's
-    /// `error_description` when there is one (its `error` is a code word),
-    /// else `error`, or `message` on the routes that answer in that shape.
-    /// Empty when there is none.
-    static func message(from data: Data) -> String {
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let description = (json?["error_description"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let raw = description.flatMap { $0.isEmpty ? nil : $0 }
-            ?? (json?["error"] as? String) ?? (json?["message"] as? String) ?? ""
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Only a code-free response needs the legacy prefix to classify the error.
+    private var scopeName: String? {
+        if let requiredScope, !requiredScope.isEmpty { return requiredScope }
+        let prefix = "Token requires "
+        guard message.hasPrefix(prefix) else { return nil }
+        let name = message.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        return name.range(of: #"^[A-Za-z0-9_]+:[A-Za-z0-9_]+$"#, options: .regularExpression) == nil ? "" : name
     }
 }
 

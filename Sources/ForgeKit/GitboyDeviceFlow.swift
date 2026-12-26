@@ -169,7 +169,7 @@ public struct GitboyDeviceFlow: Sendable {
             guard let failure = try? JSONDecoder().decode(GitboyDeviceFailure.self, from: data) else {
                 throw ForgeError.invalidResponse
             }
-            switch failure.error {
+            switch failure.code ?? failure.error {
             case "authorization_pending": return .pending
             case "slow_down":
                 if let interval = failure.interval { return .slowDown(interval: interval) }
@@ -178,7 +178,9 @@ public struct GitboyDeviceFlow: Sendable {
                 return .slowDown(interval: slower)
             case "access_denied": return .denied
             case "expired_token", "invalid_grant": return .expired
-            default: throw ForgeError.invalidResponse
+            default:
+                guard failure.code != nil else { throw ForgeError.invalidResponse }
+                throw GitboyTransport.error(status: http.statusCode, headers: http, data: data)
             }
         default:
             throw GitboyTransport.error(status: http.statusCode, headers: http, data: data)
@@ -242,6 +244,7 @@ private struct GitboyTokenResponse: Decodable {
 }
 
 private struct GitboyDeviceFailure: Decodable {
-    let error: String
+    let code: String?
+    let error: String?
     let interval: Int?
 }

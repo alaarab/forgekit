@@ -14,6 +14,7 @@ struct Fixture: Decodable {
 
     let request: Request
     let response: Response
+    let legacy: Response?
     fileprivate let expected: JSON
 
     private static let directory = URL(fileURLWithPath: #filePath)
@@ -43,10 +44,11 @@ struct Fixture: Decodable {
         try load(name).stub()
     }
 
-    func stub() throws {
+    func stub(_ answer: Response? = nil) throws {
+        let answer = answer ?? response
         let path = try XCTUnwrap(URLComponents(string: request.path)).percentEncodedPath
-        StubURLProtocol.stub(method: request.method, path: path, status: response.status,
-                             body: String(decoding: try data, as: UTF8.self))
+        StubURLProtocol.stub(method: request.method, path: path, status: answer.status,
+                             body: String(decoding: try JSONEncoder().encode(answer.body), as: UTF8.self))
     }
 
     func assertModel(_ actual: any Encodable, name: String) throws {
