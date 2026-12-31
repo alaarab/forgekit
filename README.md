@@ -6,7 +6,7 @@ two hosts, so one set of screens works against either:
 - **GitHub**, through a small `GitHubTransport` (ForgeKit ships
   `GitHubHTTPTransport`, a URLSession implementation with bearer auth and
   origin-pinned redirects).
-- **gitboy**, through `GitboyClient`, including device-flow sign-in, IPv6
+- **gitboy**, through `GitboyClient`, including browser and device sign-in, IPv6
   addresses, and opt-in HTTP for local hosts.
 
 Both hosts support the signed-in user, repositories, and issues, including
@@ -340,7 +340,7 @@ Gitboy tokens need `read:issue` to list repository labels and `write:issue`
 for changes. Replacing labels by name uses both scopes. Editing a pull
 request's title or body also requires `write:repo`.
 
-## ForgeUI (unreleased)
+## ForgeUI
 
 Add `.product(name: "ForgeUI", package: "forgekit")` to your app target.
 ForgeUI views support iOS 16 and macOS 13. The diff parser, ANSI parser,
@@ -450,7 +450,7 @@ list while keeping later rows visible. If the first page ends on a different
 item, continue from the new `nextCursor` to pick up displaced rows. Items are
 deduplicated by ID.
 
-## Demo mode and UI tests (unreleased)
+## Demo mode and UI tests
 
 Add `.product(name: "ForgeKitTesting", package: "forgekit")` to your app's
 demo or UI test target. Use `FixtureForge` anywhere your app accepts a
