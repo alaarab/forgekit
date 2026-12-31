@@ -18,7 +18,7 @@ version in the app module.
 
 ```kotlin
 dependencies {
-    implementation("dev.gitboy:forgekit:0.1.0")
+    implementation("dev.gitboy:forgekit:0.4.0")
 }
 ```
 

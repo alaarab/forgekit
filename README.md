@@ -1,12 +1,12 @@
 # ForgeKit
 
-ForgeKit is a Swift client for code hosts. It speaks one `Forge` protocol to
+ForgeKit is a Swift and Kotlin client for code hosts. It speaks one `Forge` protocol to
 two hosts, so one set of screens works against either:
 
 - **GitHub**, through a small `GitHubTransport` (ForgeKit ships
   `GitHubHTTPTransport`, a URLSession implementation with bearer auth and
   origin-pinned redirects).
-- **gitboy**, through `GitboyClient`, including device-flow sign-in, IPv6
+- **gitboy**, through `GitboyClient`, including browser and device sign-in, IPv6
   addresses, and opt-in HTTP for local hosts.
 
 Both hosts support the signed-in user, repositories, and issues, including
@@ -47,12 +47,11 @@ Markdown, source code, and job logs.
 
 ## Install the released library
 
-The 0.3.4 release provides only `ForgeKit` and supports iOS 16 and macOS 13.
-Version 0.3.2 requires iOS 17 and macOS 14. Pin the released library in
-your package dependencies.
+ForgeKit supports iOS 16 and macOS 13. Pin the released library in your
+package dependencies.
 
 ```swift
-.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.3.4")
+.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.4.0")
 ```
 
 Add this product to your target dependencies.
@@ -65,12 +64,9 @@ Use `exact:` rather than `from:` or a branch. An app should only move when a
 ForgeKit release has been reviewed and its version bump is in that app's own
 pull request.
 
-## Features in this checkout
-
-The [unreleased changes](CHANGELOG.md#unreleased) include `ForgeUI` and
-`ForgeKitTesting`. Neither product is available in 0.3.4. Try them in the
-examples or tests in this checkout. For a shipping app, wait for a tag
-that includes the product and pin that exact release.
+Two more products are optional: `ForgeUI` has the SwiftUI views, and
+`ForgeKitTesting` has an in-memory forge for demos and UI tests. For Android,
+see [the Kotlin library](kotlin/README.md).
 
 ## Browsing code
 
@@ -97,8 +93,10 @@ Contents read permission. Apps with a custom GitHub transport can implement
 
 - **Phren iOS** (phren-apps): depends on an exact version and conforms its
   existing `GitHubClient` to `GitHubTransport`.
-- **gitboy iOS** is planned to adopt it and does not yet. An app other than
-  Phren passes its own name, scopes and Keychain service; see below.
+- **gitboy iOS** depends on an exact version for browser sign-in. An app other
+  than Phren passes its own name, scopes and Keychain service; see below.
+- **gitboy Android** carries a copy of the Kotlin source, because no Android
+  package is published yet.
 
 ## Using it from your own app
 
@@ -342,7 +340,7 @@ Gitboy tokens need `read:issue` to list repository labels and `write:issue`
 for changes. Replacing labels by name uses both scopes. Editing a pull
 request's title or body also requires `write:repo`.
 
-## ForgeUI (unreleased)
+## ForgeUI
 
 Add `.product(name: "ForgeUI", package: "forgekit")` to your app target.
 ForgeUI views support iOS 16 and macOS 13. The diff parser, ANSI parser,
@@ -452,7 +450,7 @@ list while keeping later rows visible. If the first page ends on a different
 item, continue from the new `nextCursor` to pick up displaced rows. Items are
 deduplicated by ID.
 
-## Demo mode and UI tests (unreleased)
+## Demo mode and UI tests
 
 Add `.product(name: "ForgeKitTesting", package: "forgekit")` to your app's
 demo or UI test target. Use `FixtureForge` anywhere your app accepts a
@@ -496,7 +494,7 @@ Tests/ForgeKitTests/    forge tests
 Tests/ForgeUITests/     rendering core tests
 Examples/ForgeUIDemo/   two themed macOS apps
 .github/workflows/      CI: macOS and Linux
-kotlin/                 placeholder for the Phase 3 Kotlin module
+kotlin/                 the Android library
 ```
 
 `AgentSendLink.swift` intentionally stays in PhrenKit: it depends on

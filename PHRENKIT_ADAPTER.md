@@ -357,3 +357,23 @@ and changes no API.
 Only the pin changes for phren-apps: `GitboySignInView` shows
 `error.localizedDescription` and does not catch the sign-in errors by type.
 
+---
+
+# Moving from 0.3.2 or later to 0.4.0
+
+Pin `exact: "0.4.0"` everywhere the version is named and update the resolved
+files. 0.3.3 only lowered the minimum platforms and 0.3.4 only made
+`GitboyDeviceFlow.poll(deviceCode:currentInterval:)` public.
+
+- **`ForgeRunnerScope` has a new case, `.global`** (instance runners, read-only).
+  An exhaustive `switch` needs a branch for it, for example in an app that seeds
+  runners in its demo data.
+- **Keep the same Keychain service.** Saved credentials move from host keys to
+  account keys on first access and stay readable if the move fails. Test it with
+  an app that was signed in before the update.
+- **Sharing a sign-in between apps** is optional. Pass `accessGroup` to
+  `ForgeKeychainCredentialStore`, with `legacyAccessGroup` and `legacyService`
+  for credentials saved before, and add the group to each app's Keychain
+  entitlement. Without it, sign-in works as before.
+- `ForgeKitTesting` has its own `FixtureForge`. An app with a type of that name
+  that imports the product must write the module name in front of it.
