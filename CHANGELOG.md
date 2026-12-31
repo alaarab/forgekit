@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.0
+
+Swift and Kotlin share one version number from here on.
+
 ### Added
 
 - Swift and Kotlin credentials report approaching expiry. gitboy clients
