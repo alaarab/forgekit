@@ -239,6 +239,8 @@ actor GitboySession {
         do {
             next = try await transport.exchange(["grant_type": "refresh_token", "refresh_token": grant],
                                                 source: saved.source, deadline: deadline)
+            guard next.refreshToken != grant, next.token != saved.token,
+                  ForgeAccountID(next) == ForgeAccountID(saved) else { throw ForgeError.invalidResponse }
         } catch GitboyOAuthError.invalidGrant {
             refusedGrants.insert(grant)
             return nil
@@ -259,8 +261,6 @@ actor GitboySession {
             }
             throw error
         }
-        guard next.refreshToken != grant, next.token != saved.token,
-              ForgeAccountID(next) == ForgeAccountID(saved) else { throw ForgeError.invalidResponse }
         adopt(next)
         do { try saveRotation(marker) }
         catch ForgeSessionError.storage { pendingMarker = marker }

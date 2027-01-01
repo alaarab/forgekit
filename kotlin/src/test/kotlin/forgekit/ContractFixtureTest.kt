@@ -1055,6 +1055,27 @@ class ContractFixtureTest {
 
     @Test
     fun failedRenewalUsesCompetingSignInForPendingRequest() = runBlocking {
+        assertCompetingSignIn(status = 500, body = "{}")
+    }
+
+    @Test
+    fun unusableRenewalUsesCompetingSignInForPendingRequest() = runBlocking {
+        assertCompetingSignIn(body = "{}")
+    }
+
+    @Test
+    fun reusedRefreshTokenUsesCompetingSignInForPendingRequest() = runBlocking {
+        val body = fixture("gitboy/oauth-refresh").response.body.toString()
+            .replace("fixture-grant-2", "fixture-grant-1")
+        assertCompetingSignIn(body = body)
+    }
+
+    @Test
+    fun malformedRenewalUsesCompetingSignInForPendingRequest() = runBlocking {
+        assertCompetingSignIn(body = "{")
+    }
+
+    private suspend fun assertCompetingSignIn(status: Int = 200, body: String) {
         val original = valid(45)
         val storage = SessionStore(original)
         val newer = valid().copy(token = "second", refreshToken = "next")
@@ -1062,7 +1083,7 @@ class ContractFixtureTest {
         val client = ForgeClient(original, http(gitboy) { request, response ->
             if (request.url.encodedPath == token.request.path) {
                 storage.saved = newer
-                response.code(500).body("{}".toResponseBody(jsonMediaType)).build()
+                response.code(status).body(body.toResponseBody(jsonMediaType)).build()
             } else {
                 assertEquals("Bearer second", request.header("Authorization"))
                 response.code(200).body(fixture("gitboy/user").response.body.toString().toResponseBody(jsonMediaType)).build()
