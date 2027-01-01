@@ -151,7 +151,7 @@ extension GitHubHTTPTransport: GitHubLineReviewTransport {
             throw ForgeError.conflict("The branch moved. Reload before reviewing.")
         }
         let reviews = path + "/reviews"
-        let data = try await reviewWrite(reviews, body: payload, status: 201)
+        let data = try await reviewWrite(reviews, body: payload, status: 200)
         struct CreatedReview: Decodable {
             let id: Int64
             let commit_id, state: String
@@ -167,7 +167,7 @@ extension GitHubHTTPTransport: GitHubLineReviewTransport {
         let body = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
         let data = try await reviewWrite("graphql", body: body, status: 200)
         do { return try Self.graphQLPayload(data) }
-        catch GitHubError.invalidResponse { throw ForgeSubmissionUncertain() }
+        catch { throw ForgeSubmissionUncertain() }
     }
 
     public func reply(to threadID: String, body: String) async throws {

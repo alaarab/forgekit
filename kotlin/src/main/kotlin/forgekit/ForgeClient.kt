@@ -270,7 +270,7 @@ class ForgeClient internal constructor(
         val payload = lineReviewPayload(verdict, body, comments, expectedHeadSHA)
         val sha = request(path).json().obj().obj("head")?.nonEmpty("sha") ?: throw ForgeError.InvalidResponse()
         if (sha != expectedHeadSHA) throw ForgeError.Conflict("The branch moved. Reload before reviewing.")
-        val review = reviewWrite(path + "reviews", payload, 201)
+        val review = reviewWrite(path + "reviews", payload, 200)
         val state = when (verdict) {
             ForgeReviewVerdict.approve -> "APPROVED"
             ForgeReviewVerdict.requestChanges -> "CHANGES_REQUESTED"
@@ -348,16 +348,20 @@ class ForgeClient internal constructor(
         return checks.sortedWith(compareBy<ForgeCheck> { it.state }.thenBy { it.name })
     }
 
+    override suspend fun reviewDiff(repo: ForgeRepo, number: Int): ForgePullDiff {
+        if (!supportsLineComments) return super.reviewDiff(repo, number)
+        val path = pullPath(repo, number)
+        val revision = request(path).json().obj()
+        fun sha(ref: String) = revision.obj(ref)?.text("sha")?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) }
+            ?: throw ForgeError.InvalidResponse()
+        val head = sha("head")
+        val compare = repoPath(repo) + listOf("compare", "${sha("base")}...$head")
+        return ForgePullDiff(request(compare, accept = "application/vnd.github.diff").body, head)
+    }
+
     override suspend fun pullDiff(repo: ForgeRepo, number: Int): ForgePullDiff {
         val path = pullPath(repo, number)
-        if (host.kind == ForgeKind.github) {
-            val revision = request(path).json().obj()
-            fun sha(ref: String) = revision.obj(ref)?.text("sha")?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) }
-                ?: throw ForgeError.InvalidResponse()
-            val head = sha("head")
-            val compare = repoPath(repo) + listOf("compare", "${sha("base")}...$head")
-            return ForgePullDiff(request(compare, accept = "application/vnd.github.diff").body, head)
-        }
+        if (!gitboy) return ForgePullDiff(request(path, accept = "application/vnd.github.diff").body)
         val row = request(path + "diff").json().obj()
         return ForgePullDiff(row.text("diff") ?: throw ForgeError.InvalidResponse(), row.text("head_sha"))
     }

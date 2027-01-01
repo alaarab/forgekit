@@ -107,6 +107,11 @@ extension GitHubForge {
         return transport
     }
 
+    public func reviewDiff(of pull: ForgePullRequest) async throws -> ForgePullDiff {
+        guard pull.repo.host == host else { throw ForgeError.invalidHost }
+        return try await github { try await lineReviews().pinnedDiff(pull) }
+    }
+
     public func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread> {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
         return try await github { try await lineReviews().reviewThreads(on: pull, cursor: cursor) }

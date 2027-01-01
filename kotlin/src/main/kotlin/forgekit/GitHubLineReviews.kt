@@ -33,6 +33,7 @@ internal class GitHubLineReviews(private val send: suspend (JsonObject, Boolean)
         response["errors"]?.let {
             val errors = it as? JsonArray ?: invalid()
             if (errors.isNotEmpty()) {
+                if (mutation) throw ForgeSubmissionUncertain()
                 throw ForgeError.Server(422, errors.first().obj().nonEmpty("message") ?: "Review request failed.")
             }
         }

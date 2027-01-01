@@ -316,6 +316,7 @@ public protocol Forge: Sendable {
     /// reviewed by accident.
     func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
                 expectedHeadSHA: String) async throws
+    func reviewDiff(of pull: ForgePullRequest) async throws -> ForgePullDiff
     func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread>
     func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
                 comments: [ForgeLineComment]) async throws
@@ -460,6 +461,10 @@ public protocol Forge: Sendable {
 }
 
 extension Forge {
+    public func reviewDiff(of pull: ForgePullRequest) async throws -> ForgePullDiff {
+        try refuse("load a diff for line comments")
+    }
+
     public func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread> {
         try refuse("read review threads")
     }

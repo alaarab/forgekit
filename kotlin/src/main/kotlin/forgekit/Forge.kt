@@ -157,6 +157,8 @@ interface Forge {
     ): ForgePage<ForgePullRequest>
     suspend fun pullRequest(repo: ForgeRepo, number: Int): ForgePullRequestDetail
     suspend fun pullReviews(repo: ForgeRepo, number: Int): List<ForgeReview>
+    suspend fun reviewDiff(repo: ForgeRepo, number: Int): ForgePullDiff =
+        throw ForgeError.Unsupported("This host cannot load a diff for line comments.")
     suspend fun reviewThreads(repo: ForgeRepo, number: Int, cursor: String? = null): ForgePage<ForgeReviewThread> =
         throw ForgeError.Unsupported("This host cannot read review threads.")
     suspend fun review(

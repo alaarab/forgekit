@@ -472,7 +472,7 @@ extension ForgeAutomationTests {
         XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
         StubURLProtocol.reset()
         StubURLProtocol.stub("pulls/7", status: 200, body: #"{"head":{"sha":"\#(headSHA)"}}"#)
-        StubURLProtocol.stub("pulls/7/reviews", status: 201,
+        StubURLProtocol.stub("pulls/7/reviews", status: 200,
                              body: #"{"id":1,"state":"CHANGES_REQUESTED","commit_id":"\#(headSHA)"}"#)
         try await forge.review(pull(.github), verdict: .requestChanges, body: "Notes",
                                comments: comments)
@@ -491,8 +491,8 @@ extension ForgeAutomationTests {
     }
 
     func testLineReviewRejectsUnconfirmedWrites() async throws {
-        for (status, answer) in [(200, "[]"), (201, "{}"), (201, #"{"id":1,"head":{}}"#),
-                                 (201, #"{"id":1,"commit_id":"other","state":"COMMENTED"}"#), (408, "")] {
+        for (status, answer) in [(200, "[]"), (200, "{}"), (200, #"{"id":1,"head":{}}"#),
+                                 (200, #"{"id":1,"commit_id":"other","state":"COMMENTED"}"#), (408, "")] {
             StubURLProtocol.reset()
             StubURLProtocol.stub("pulls/7", status: 200, body: #"{"head":{"sha":"\#(headSHA)"}}"#)
             StubURLProtocol.stub("pulls/7/reviews", status: status, body: answer)
@@ -508,18 +508,53 @@ extension ForgeAutomationTests {
         }
     }
 
-    #if !canImport(FoundationNetworking)
+    func testReviewWritePolicyDeclinesRedirects() throws {
+        let url = try XCTUnwrap(URL(string: "https://api.github.com/graphql"))
+        let target = try XCTUnwrap(URL(string: "https://api.github.com/moved"))
+        let task = URLSession.shared.dataTask(with: url)
+        defer { task.cancel() }
+        for status in [302, 307] {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status,
+                httpVersion: "HTTP/1.1", headerFields: ["Location": target.absoluteString]))
+            let decision = expectation(description: "Reject redirect")
+            ReviewWritePolicy().urlSession(.shared, task: task, willPerformHTTPRedirection: response,
+                                            newRequest: URLRequest(url: target)) { next in
+                XCTAssertNil(next)
+                decision.fulfill()
+            }
+            wait(for: [decision], timeout: 1)
+        }
+    }
+
     func testReviewWriteRejectsSameOriginRedirects() async {
+        // Corelibs traps on URLProtocol redirect callbacks. Exercise the HTTP
+        // response here and the delegate decision separately on those platforms.
+        #if canImport(FoundationNetworking)
+        let simulateRedirect = false
+        #else
+        let simulateRedirect = true
+        #endif
         for status in [302, 307] {
             StubURLProtocol.reset()
             StubURLProtocol.stub("graphql", status: status,
-                                 headers: ["Location": "https://api.github.com/moved"], redirect: true)
+                                 headers: ["Location": "https://api.github.com/moved"], redirect: simulateRedirect)
             let error = await forgeError { try await self.makeGitHub().reply(to: "t", body: "Hi") }
             guard case .server(status, _)? = error else { return XCTFail("Expected redirect rejection") }
             XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["POST"])
         }
     }
-    #endif
+
+    func testPartialReplyErrorsLeaveSubmissionUncertain() async throws {
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"addPullRequestReviewThreadReply":{"comment":null}},
+         "errors":[{"message":"Unavailable","path":["addPullRequestReviewThreadReply","comment","id"]}]}
+        """)
+        do {
+            try await makeGitHub().reply(to: "t", body: "Hi")
+            XCTFail("Reply was not confirmed")
+        } catch is ForgeSubmissionUncertain {}
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["POST"])
+    }
 
     func testMalformedMutationAnswers() async throws {
         StubURLProtocol.stub("graphql", status: 200,

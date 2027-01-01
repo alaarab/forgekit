@@ -253,8 +253,14 @@ to get more threads. Each thread includes the root comment and all replies.
 An error loading replies fails the page. Outdated threads use the original
 line numbers when current coordinates are missing.
 
-Read the patch with `diff(of:)` in Swift or `pullDiff` in Kotlin. The built-in
-GitHub client compares the pull’s base and head commit IDs. Build each
+For viewing, `diff(of:)` in Swift and `pullDiff` in Kotlin use GitHub’s pull
+request endpoint. Pull requests read access is sufficient. The returned
+patch has no known head.
+
+For line comments, display the patch from `reviewDiff(of:)` in Swift or
+`reviewDiff(repo, number)` in Kotlin. Comparing the base and head commits
+requires Contents read access on private repositories. Submitting a review
+requires Pull requests write access. Build each
 `ForgeReviewPosition` from that displayed `ForgePullDiff`. A diff without
 a known head is read-only for line comments.
 

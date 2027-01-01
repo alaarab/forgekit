@@ -728,6 +728,37 @@ class ContractFixtureTest {
     }
 
     @Test
+    fun partialReplyErrorsLeaveSubmissionUncertain() = runBlocking {
+        val host = ForgeHost.github
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { _, res ->
+            calls++
+            val answer = """{"data":{"addPullRequestReviewThreadReply":{"comment":null}},
+                "errors":[{"message":"Unavailable","path":["addPullRequestReviewThreadReply","comment","id"]}]}"""
+            res.code(200).body(answer.toResponseBody(jsonMediaType)).build()
+        })
+        assertFailsWith<ForgeSubmissionUncertain> { forge.reply("t", "Hi") }
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun pullDiffNeedsOnlyPullRequestReadAccess() = runBlocking {
+        val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { req, res ->
+            calls++
+            assertEquals("GET", req.method)
+            assertEquals("/repos/fernfox/grove/pulls/7", req.url.encodedPath)
+            assertEquals("application/vnd.github.diff", req.header("Accept"))
+            res.code(200).body("patch".toResponseBody()).build()
+        })
+        val diff = forge.pullDiff(repo, 7)
+        assertEquals("patch", diff.text)
+        assertNull(diff.headSHA)
+        assertEquals(1, calls)
+    }
+
+    @Test
     fun lineCommentsShareOnePinnedReview() = runBlocking {
         val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
         val calls = mutableListOf<String>()
@@ -747,9 +778,9 @@ class ContractFixtureTest {
                 req.url.encodedPath.endsWith("/compare/$base...$head") -> "patch"
                 else -> """{"head":{"sha":"$sha"},"base":{"sha":"$base"}}"""
             }
-            res.code(if (req.method == "POST") 201 else 200).body(content.toResponseBody(jsonMediaType)).build()
+            res.code(200).body(content.toResponseBody(jsonMediaType)).build()
         })
-        val diff = forge.pullDiff(repo, 7)
+        val diff = forge.reviewDiff(repo, 7)
         assertEquals(head, diff.headSHA)
         assertEquals("patch", diff.text)
         calls.clear()

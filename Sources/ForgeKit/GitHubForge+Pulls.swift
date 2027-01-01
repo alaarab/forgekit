@@ -198,12 +198,9 @@ extension GitHubForge {
         return dto.forgeComment
     }
 
-    /// Compare immutable commits so branch movement cannot relabel the patch.
+    /// GitHub's diff does not say which commit it was computed at.
     public func diff(of pull: ForgePullRequest) async throws -> ForgePullDiff {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
-        if let transport = base as? any GitHubLineReviewTransport {
-            return try await github { try await transport.pinnedDiff(pull) }
-        }
         let text = try await client.pullDiff(owner: pull.repo.owner, repo: pull.repo.name,
                                              number: pull.number)
         return ForgePullDiff(text: text, headSHA: nil)
