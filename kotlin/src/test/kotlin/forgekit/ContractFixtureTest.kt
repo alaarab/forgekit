@@ -686,35 +686,110 @@ class ContractFixtureTest {
     }
 
     @Test
+    fun releasedCapabilitySignaturesRemainAvailable() {
+        val type = ForgeCapabilities::class.java
+        assertTrue(type.declaredConstructors.any { it.parameterCount == 19 && it.isSynthetic })
+        assertTrue(type.declaredMethods.any { it.name == "copy" && it.parameterCount == 17 })
+        assertTrue(type.declaredMethods.any { it.name == "copy\$default" && it.parameterCount == 20 })
+    }
+
+    @Test
+    fun lostReviewAnswersAndTimeoutsAreUncertain() = runBlocking {
+        val host = ForgeHost.github
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { req, res ->
+            assertTrue(req.body!!.isOneShot())
+            req.body!!.writeTo(Buffer())
+            assertFailsWith<java.io.IOException> { req.body!!.writeTo(Buffer()) }
+            calls++
+            if (calls == 1) throw java.io.IOException("lost")
+            res.code(408).body("".toResponseBody()).build()
+        })
+        assertFailsWith<ForgeSubmissionUncertain> { forge.reply("t1", "Hi") }
+        assertFailsWith<ForgeSubmissionUncertain> { forge.setReviewThreadResolved("t1", true) }
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun rejectRedirectAndMalformedMutationAnswers() = runBlocking {
+        val host = ForgeHost.github
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { _, res ->
+            when (++calls) {
+                1 -> res.code(302).header("Location", "/moved").body("".toResponseBody()).build()
+                2 -> res.code(200).body("""{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":" "}}}}""".toResponseBody()).build()
+                else -> res.code(200).body("""{"data":{"resolveReviewThread":{"thread":{"id":"t","isResolved":1}}}}""".toResponseBody()).build()
+            }
+        })
+        assertFailsWith<ForgeError.RedirectRejected> { forge.reply("t", "Hi") }
+        assertFailsWith<ForgeSubmissionUncertain> { forge.reply("t", "Hi") }
+        assertFailsWith<ForgeSubmissionUncertain> { forge.setReviewThreadResolved("t", true) }
+        assertEquals(3, calls)
+    }
+
+    @Test
     fun lineCommentsShareOnePinnedReview() = runBlocking {
         val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
         val calls = mutableListOf<String>()
-        var sha = "moved"
+        val head = "b".repeat(40)
+        val base = "a".repeat(40)
+        var sha = head
         var posted: JsonObject? = null
+        var answer = """{"id":1,"commit_id":"$head","state":"CHANGES_REQUESTED"}"""
         val forge: Forge = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { req, res ->
             calls += req.method + " " + req.url.encodedPath
-            req.body?.let { posted = forgeJson.parseToJsonElement(Buffer().apply { it.writeTo(this) }.readUtf8()).obj() }
-            res.code(200).body("""{"head":{"sha":"$sha"}}""".toResponseBody(jsonMediaType)).build()
+            val content = when {
+                req.method == "POST" -> {
+                    assertTrue(req.body!!.isOneShot())
+                    posted = forgeJson.parseToJsonElement(Buffer().apply { req.body!!.writeTo(this) }.readUtf8()).obj()
+                    answer
+                }
+                req.url.encodedPath.endsWith("/compare/$base...$head") -> "patch"
+                else -> """{"head":{"sha":"$sha"},"base":{"sha":"$base"}}"""
+            }
+            res.code(if (req.method == "POST") 201 else 200).body(content.toResponseBody(jsonMediaType)).build()
         })
+        val diff = forge.pullDiff(repo, 7)
+        assertEquals(head, diff.headSHA)
+        assertEquals("patch", diff.text)
+        calls.clear()
         val comments = listOf(
-            ForgeLineComment("leaf", ForgeDiffSide.left, 4, "Deleted"),
-            ForgeLineComment("leaf", ForgeDiffSide.right, 9, "Range", startLine = 6),
+            ForgeLineComment(ForgeReviewPosition(diff, oldPath = "leaf", oldLine = 4, baseSHA = base, startSHA = head), "Deleted"),
+            ForgeLineComment(ForgeReviewPosition(diff, "old", "leaf", 8, 9, base, head), "Range", newStartLine = 6),
         )
-        assertTrue(forge.capabilities.lineComments)
+        assertTrue(forge.supportsLineComments)
+        assertFailsWith<ForgeError.Validation> {
+            forge.review(repo, 7, ForgeReviewVerdict.comment, "", listOf(
+                ForgeLineComment(ForgeReviewPosition(ForgePullDiff("patch"), newPath = "a", newLine = 1), "Hi")))
+        }
+        assertFailsWith<ForgeError.Validation> {
+            val other = ForgeReviewPosition(ForgePullDiff("patch", "other"), newPath = "a", newLine = 1)
+            forge.review(repo, 7, ForgeReviewVerdict.comment, "", comments + ForgeLineComment(other, "Hi"))
+        }
+        assertTrue(calls.isEmpty())
+        sha = "moved"
         assertFailsWith<ForgeError.Conflict> {
-            forge.review(repo, 7, ForgeReviewVerdict.comment, "Notes", comments, "read")
+            forge.review(repo, 7, ForgeReviewVerdict.comment, "Notes", comments)
         }
         assertEquals(listOf("GET /repos/fernfox/grove/pulls/7"), calls)
-        sha = "read"
-        forge.review(repo, 7, ForgeReviewVerdict.requestChanges, "Notes", comments, sha)
+        sha = head
+        forge.review(repo, 7, ForgeReviewVerdict.requestChanges, "Notes", comments)
         assertEquals(3, calls.size)
         assertEquals("POST /repos/fernfox/grove/pulls/7/reviews", calls.last())
-        assertEquals("read", posted?.text("commit_id"))
+        assertEquals(head, posted?.text("commit_id"))
+        for (bad in listOf("{}", "[]", """{"id":1,"head":{}}""", """{"id":1,"commit_id":"other","state":"CHANGES_REQUESTED"}""")) {
+            answer = bad
+            assertFailsWith<ForgeSubmissionUncertain> {
+                forge.review(repo, 7, ForgeReviewVerdict.requestChanges, "Notes", comments)
+            }
+        }
         assertEquals("REQUEST_CHANGES", posted?.text("event"))
         val rows = posted!!.rows("comments")
         assertEquals(2, rows.size)
         assertEquals("LEFT", rows.first().text("side"))
         assertNull(rows.first()["start_line"])
+        assertEquals("leaf", rows.last().text("path"))
+        assertEquals(9, rows.last().int("line"))
         assertEquals("RIGHT", rows.last().text("start_side"))
         assertEquals(6, rows.last().int("start_line"))
     }
@@ -740,12 +815,15 @@ class ContractFixtureTest {
         val thread = page.items.single()
         assertTrue(thread.isOutdated && thread.isResolved)
         assertEquals(4, thread.line)
+        assertEquals("leaf", thread.position.oldPath)
+        assertEquals(4, thread.position.oldLine)
+        assertNull(thread.position.newLine)
         assertEquals("fernfox", thread.author)
         assertEquals("Reply", thread.replies.single().body)
         assertFailsWith<ForgeError> { forge.reviewThreads(repo, 7) }
         assertTrue(answers.isEmpty())
         val other = client(gitboy)
-        assertFalse(other.capabilities.lineComments)
+        assertFalse(other.supportsLineComments)
         assertFailsWith<ForgeError.Unsupported> { other.reply("t1", "Reply") }
         Unit
     }

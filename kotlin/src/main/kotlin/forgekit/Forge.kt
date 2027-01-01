@@ -103,7 +103,7 @@ data class ForgePage<T>(val items: List<T>, val next: String? = null)
 @Serializable
 enum class ForgeStateFilter { open, closed, all }
 
-data class ForgeCapabilities @JvmOverloads constructor(
+data class ForgeCapabilities(
     val deviceFlow: Boolean,
     val accountRunners: Boolean,
     val pauseRunners: Boolean,
@@ -121,7 +121,6 @@ data class ForgeCapabilities @JvmOverloads constructor(
     val retryFailed: Boolean,
     val cancelJob: Boolean,
     val playJob: Boolean,
-    val lineComments: Boolean = false,
 )
 
 interface Forge {
@@ -162,7 +161,7 @@ interface Forge {
         throw ForgeError.Unsupported("This host cannot read review threads.")
     suspend fun review(
         repo: ForgeRepo, number: Int, verdict: ForgeReviewVerdict, body: String,
-        comments: List<ForgeLineComment>, expectedHeadSHA: String,
+        comments: List<ForgeLineComment>,
     ): Unit = throw ForgeError.Unsupported("This host cannot submit line comments.")
     suspend fun reply(threadID: String, body: String): Unit =
         throw ForgeError.Unsupported("This host cannot reply to a review thread.")

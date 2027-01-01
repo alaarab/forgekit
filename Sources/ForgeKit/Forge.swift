@@ -318,7 +318,7 @@ public protocol Forge: Sendable {
                 expectedHeadSHA: String) async throws
     func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread>
     func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
-                comments: [ForgeLineComment], expectedHeadSHA: String) async throws
+                comments: [ForgeLineComment]) async throws
     func reply(to threadID: String, body: String) async throws
     func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws
     /// Issues in one repo, newest activity first by each host's order. `query`
@@ -465,7 +465,7 @@ extension Forge {
     }
 
     public func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
-                       comments: [ForgeLineComment], expectedHeadSHA: String) async throws {
+                       comments: [ForgeLineComment]) async throws {
         return try refuse("submit line comments")
     }
 

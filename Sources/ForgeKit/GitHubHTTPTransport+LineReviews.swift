@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 private struct ReviewConnection<Node: Decodable>: Decodable {
@@ -65,8 +66,13 @@ extension GitHubHTTPTransport: GitHubLineReviewTransport {
         for node in page.nodes {
             let messages = try await allComments(node)
             guard let root = messages.first else { throw GitHubError.invalidResponse }
+            let left = node.diffSide == .left
+            let line = node.line ?? node.originalLine
+            let position = ForgeReviewPosition(headSHA: nil, oldPath: left ? node.path : nil,
+                                               newPath: left ? nil : node.path, oldLine: left ? line : nil,
+                                               newLine: left ? nil : line)
             threads.append(ForgeReviewThread(
-                id: node.id, path: node.path, side: node.diffSide, line: node.line ?? node.originalLine,
+                id: node.id, position: position, side: node.diffSide,
                 startLine: node.startLine ?? node.originalStartLine, startSide: node.startDiffSide,
                 isOutdated: node.isOutdated, isResolved: node.isResolved,
                 root: root, replies: Array(messages.dropFirst())))
@@ -96,57 +102,97 @@ extension GitHubHTTPTransport: GitHubLineReviewTransport {
         return messages
     }
 
+    private struct Revision: Decodable {
+        struct Ref: Decodable { let sha: String }
+        let head: Ref
+        let base: Ref?
+    }
+
+    public func pinnedDiff(_ pull: ForgePullRequest) async throws -> ForgePullDiff {
+        let repo = try Self.repoPath(owner: pull.repo.owner, repo: pull.repo.name)
+        let revision = try await get(repo + "/pulls/\(pull.number)", as: Revision.self)
+        let head = revision.head.sha
+        guard let base = revision.base?.sha,
+              [base, head].allSatisfy({ $0.count == 40 && $0.allSatisfy(\.isHexDigit) }) else {
+            throw GitHubError.invalidResponse
+        }
+        let path = repo + "/compare/\(base)...\(head)"
+        let (data, http) = try await request(path, accept: "application/vnd.github.diff")
+        try Self.ensureOK(http, data: data, path: path)
+        return ForgePullDiff(text: String(decoding: data, as: UTF8.self), headSHA: head)
+    }
+
     public func submitLineReview(_ pull: ForgePullRequest, event: String, body: String,
-                                 comments: [ForgeLineComment], expectedHeadSHA: String) async throws {
-        struct Pull: Decodable {
-            struct Head: Decodable { let sha: String }
-            let head: Head
+                                 comments: [ForgeLineComment]) async throws {
+        guard let first = comments.first?.position, let expectedHeadSHA = first.headSHA,
+              !expectedHeadSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ForgeError.validation("Review lines require a diff with a known head.")
         }
         let path = try Self.repoPath(owner: pull.repo.owner, repo: pull.repo.name) + "/pulls/\(pull.number)"
         let rows = try comments.map { comment -> [String: Any] in
-            guard comment.line > 0, comment.startLine != nil || comment.startSide == nil else {
-                throw ForgeError.validation("Invalid review line.")
-            }
-            var row: [String: Any] = ["path": comment.path, "side": comment.side.rawValue,
-                                      "line": comment.line, "body": comment.body]
-            if let start = comment.startLine {
-                guard start > 0, start < comment.line else { throw ForgeError.validation("Invalid review range.") }
+            let p = comment.position
+            guard p.headSHA == expectedHeadSHA, p.baseSHA == first.baseSHA, p.startSHA == first.startSHA,
+                  let file = p.newPath ?? p.oldPath, !file.isEmpty, let line = p.newLine ?? p.oldLine,
+                  [p.oldLine, p.newLine, comment.oldStartLine, comment.newStartLine].compactMap({ $0 }).allSatisfy({ $0 > 0 })
+            else { throw ForgeError.validation("Invalid review line or mixed revisions.") }
+            var row: [String: Any] = ["path": file, "side": p.newLine == nil ? "LEFT" : "RIGHT",
+                                      "line": line, "body": comment.body]
+            if let start = comment.newStartLine ?? comment.oldStartLine {
+                guard start < line else { throw ForgeError.validation("Invalid review range.") }
                 row["start_line"] = start
-                row["start_side"] = (comment.startSide ?? comment.side).rawValue
+                row["start_side"] = comment.newStartLine == nil ? "LEFT" : "RIGHT"
             }
             return row
         }
         let payload = try JSONSerialization.data(withJSONObject: [
             "event": event, "body": body, "commit_id": expectedHeadSHA, "comments": rows
         ])
-        guard !expectedHeadSHA.isEmpty, try await get(path, as: Pull.self).head.sha == expectedHeadSHA else {
+        guard try await get(path, as: Revision.self).head.sha == expectedHeadSHA else {
             throw ForgeError.conflict("The branch moved. Reload before reviewing.")
         }
         let reviews = path + "/reviews"
-        let (data, http) = try await request(reviews, method: "POST", body: payload)
-        try Self.ensureOK(http, data: data, method: "POST", path: reviews)
+        let data = try await reviewWrite(reviews, body: payload, status: 201)
+        struct CreatedReview: Decodable {
+            let id: Int64
+            let commit_id, state: String
+        }
+        let states = ["COMMENT": "COMMENTED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "APPROVE": "APPROVED"]
+        guard let review = try? JSONDecoder().decode(CreatedReview.self, from: data),
+              review.id > 0, review.commit_id == expectedHeadSHA, review.state == states[event] else {
+            throw ForgeSubmissionUncertain()
+        }
+    }
+
+    private func reviewMutation(_ query: String, variables: [String: String]) async throws -> [String: Any] {
+        let body = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
+        let data = try await reviewWrite("graphql", body: body, status: 200)
+        do { return try Self.graphQLPayload(data) }
+        catch GitHubError.invalidResponse { throw ForgeSubmissionUncertain() }
     }
 
     public func reply(to threadID: String, body: String) async throws {
-        let data = try await graphQLData("""
+        let data = try await reviewMutation("""
         mutation($id:ID!, $body:String!) {
           addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id, body:$body}) { comment { id } }
         }
         """, variables: ["id": threadID, "body": body])
         guard let result = data["addPullRequestReviewThreadReply"] as? [String: Any],
-              let comment = result["comment"] as? [String: Any], comment["id"] is String else {
-            throw GitHubError.invalidResponse
+              let comment = result["comment"] as? [String: Any], let id = comment["id"] as? String,
+              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ForgeSubmissionUncertain()
         }
     }
 
     public func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws {
         let action = resolved ? "resolveReviewThread" : "unresolveReviewThread"
-        let data = try await graphQLData("""
+        let data = try await reviewMutation("""
         mutation($id:ID!) { \(action)(input:{threadId:$id}) { thread { id isResolved } } }
         """, variables: ["id": threadID])
         guard let result = data[action] as? [String: Any], let thread = result["thread"] as? [String: Any],
-              thread["id"] as? String == threadID, thread["isResolved"] as? Bool == resolved else {
-            throw GitHubError.invalidResponse
+              !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, thread["id"] as? String == threadID,
+              let flag = thread["isResolved"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+              flag.boolValue == resolved else {
+            throw ForgeSubmissionUncertain()
         }
     }
 }

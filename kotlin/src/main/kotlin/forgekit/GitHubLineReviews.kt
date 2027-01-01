@@ -2,6 +2,7 @@ package forgekit
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -23,12 +24,12 @@ private fun side(value: String?) = when (value) {
 
 private const val fields = "nodes { id author { login } body } pageInfo { hasNextPage endCursor }"
 
-internal class GitHubLineReviews(private val send: suspend (JsonObject) -> JsonObject) {
-    private suspend fun graphQL(query: String, variables: JsonObject): JsonObject {
+internal class GitHubLineReviews(private val send: suspend (JsonObject, Boolean) -> JsonObject) {
+    private suspend fun graphQL(query: String, variables: JsonObject, mutation: Boolean = false): JsonObject {
         val response = send(buildJsonObject {
             put("query", query)
             put("variables", variables)
-        })
+        }, mutation)
         response["errors"]?.let {
             val errors = it as? JsonArray ?: invalid()
             if (errors.isNotEmpty()) {
@@ -87,32 +88,49 @@ internal class GitHubLineReviews(private val send: suspend (JsonObject) -> JsonO
                 put("after", after)
             }).required("node").required("comments")
         } while (true)
+        val path = node.text("path") ?: invalid()
+        val line = node.int("line") ?: node.int("originalLine")
+        val diffSide = side(node.text("diffSide"))
+        val position = when (diffSide) {
+            ForgeDiffSide.left -> ForgeReviewPosition(headSHA = null, oldPath = path, oldLine = line)
+            ForgeDiffSide.right -> ForgeReviewPosition(headSHA = null, newPath = path, newLine = line)
+        }
         return ForgeReviewThread(
-            id, node.text("path") ?: invalid(), side(node.text("diffSide")),
-            node.int("line") ?: node.int("originalLine"), node.int("startLine") ?: node.int("originalStartLine"),
+            id, position, diffSide, node.int("startLine") ?: node.int("originalStartLine"),
             node.text("startDiffSide")?.let(::side), node.flag("isOutdated") ?: invalid(),
             node.flag("isResolved") ?: invalid(), messages.firstOrNull() ?: invalid(), messages.drop(1),
         )
     }
 
+    private suspend fun mutation(query: String, variables: JsonObject, check: (JsonObject) -> Unit) {
+        try {
+            check(graphQL(query, variables, mutation = true))
+        } catch (error: ForgeError.InvalidResponse) {
+            throw ForgeSubmissionUncertain(error)
+        }
+    }
+
     suspend fun reply(id: String, body: String) {
-        val data = graphQL("""
+        mutation("""
             mutation(${'$'}id:ID!, ${'$'}body:String!) {
               addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:${'$'}id, body:${'$'}body}) { comment { id } }
             }
         """, buildJsonObject {
             put("id", id)
             put("body", body)
-        })
-        data.required("addPullRequestReviewThreadReply").required("comment").nonEmpty("id") ?: invalid()
+        }) { data ->
+            data.required("addPullRequestReviewThreadReply").required("comment").text("id")
+                ?.takeIf(String::isNotBlank) ?: invalid()
+        }
     }
 
     suspend fun setResolved(id: String, resolved: Boolean) {
         val action = if (resolved) "resolveReviewThread" else "unresolveReviewThread"
-        val data = graphQL("""
+        mutation("""
             mutation(${'$'}id:ID!) { $action(input:{threadId:${'$'}id}) { thread { id isResolved } } }
-        """, buildJsonObject { put("id", id) })
-        val thread = data.required(action).required("thread")
-        if (thread.text("id") != id || thread.flag("isResolved") != resolved) invalid()
+        """, buildJsonObject { put("id", id) }) { data ->
+            val thread = data.required(action).required("thread")
+            if (id.isBlank() || thread.text("id") != id || thread["isResolved"] != JsonPrimitive(resolved)) invalid()
+        }
     }
 }

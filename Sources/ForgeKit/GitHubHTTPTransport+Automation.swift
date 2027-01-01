@@ -83,6 +83,10 @@ extension GitHubHTTPTransport: GitHubPullAutomationTransport {
         let body = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
         let (data, http) = try await request("graphql", method: "POST", body: body)
         try Self.ensureOK(http, data: data, method: "POST", path: "graphql")
+        return try Self.graphQLPayload(data)
+    }
+
+    static func graphQLPayload(_ data: Data) throws -> [String: Any] {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw GitHubError.invalidResponse
         }

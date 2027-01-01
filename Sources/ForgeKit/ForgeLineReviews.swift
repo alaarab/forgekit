@@ -5,23 +5,46 @@ public enum ForgeDiffSide: String, Codable, Sendable {
     case right = "RIGHT"
 }
 
-/// One-based diff coordinates. Omit startLine for a single line.
+/// No reliable acknowledgement arrived. Check the thread or reviews before resubmitting.
+public struct ForgeSubmissionUncertain: LocalizedError, Sendable {
+    public init() {}
+    public var errorDescription: String? { "This change may have been sent. Check before sending again." }
+}
+
+/// One-based coordinates in the displayed diff. Context lines can carry both numbers.
+public struct ForgeReviewPosition: Codable, Hashable, Sendable {
+    public let headSHA, baseSHA, startSHA: String?
+    public let oldPath, newPath: String?
+    public let oldLine, newLine: Int?
+
+    public init(diff: ForgePullDiff, oldPath: String? = nil, newPath: String? = nil,
+                oldLine: Int? = nil, newLine: Int? = nil, baseSHA: String? = nil, startSHA: String? = nil) {
+        self.init(headSHA: diff.headSHA, oldPath: oldPath, newPath: newPath, oldLine: oldLine,
+                  newLine: newLine, baseSHA: baseSHA, startSHA: startSHA)
+    }
+
+    init(headSHA: String?, oldPath: String?, newPath: String?, oldLine: Int?, newLine: Int?,
+         baseSHA: String? = nil, startSHA: String? = nil) {
+        self.headSHA = headSHA
+        self.baseSHA = baseSHA
+        self.startSHA = startSHA
+        self.oldPath = oldPath
+        self.newPath = newPath
+        self.oldLine = oldLine
+        self.newLine = newLine
+    }
+}
+
 public struct ForgeLineComment: Hashable, Sendable {
-    public let path: String
-    public let side: ForgeDiffSide
-    public let line: Int
-    public let startLine: Int?
-    public let startSide: ForgeDiffSide?
+    public let position: ForgeReviewPosition
+    public let oldStartLine, newStartLine: Int?
     public let body: String
 
-    public init(path: String, side: ForgeDiffSide, line: Int, startLine: Int? = nil,
-                startSide: ForgeDiffSide? = nil, body: String) {
-        self.path = path
-        self.side = side
-        self.line = line
-        self.startLine = startLine
-        self.startSide = startSide
+    public init(position: ForgeReviewPosition, body: String, oldStartLine: Int? = nil, newStartLine: Int? = nil) {
+        self.position = position
         self.body = body
+        self.oldStartLine = oldStartLine
+        self.newStartLine = newStartLine
     }
 }
 
@@ -39,9 +62,10 @@ public struct ForgeReviewComment: Codable, Hashable, Sendable, Identifiable {
 
 public struct ForgeReviewThread: Codable, Hashable, Sendable, Identifiable {
     public let id: String
-    public let path: String
+    public let position: ForgeReviewPosition
     public let side: ForgeDiffSide
-    public let line: Int?
+    public var path: String? { position.newPath ?? position.oldPath }
+    public var line: Int? { side == .left ? position.oldLine : position.newLine }
     public let startLine: Int?
     public let startSide: ForgeDiffSide?
     public let isOutdated: Bool
@@ -51,13 +75,12 @@ public struct ForgeReviewThread: Codable, Hashable, Sendable, Identifiable {
     public var author: String? { root.author }
     public var body: String { root.body }
 
-    public init(id: String, path: String, side: ForgeDiffSide, line: Int?, startLine: Int?,
+    public init(id: String, position: ForgeReviewPosition, side: ForgeDiffSide, startLine: Int?,
                 startSide: ForgeDiffSide?, isOutdated: Bool, isResolved: Bool,
                 root: ForgeReviewComment, replies: [ForgeReviewComment]) {
         self.id = id
-        self.path = path
+        self.position = position
         self.side = side
-        self.line = line
         self.startLine = startLine
         self.startSide = startSide
         self.isOutdated = isOutdated
@@ -68,9 +91,10 @@ public struct ForgeReviewThread: Codable, Hashable, Sendable, Identifiable {
 }
 
 public protocol GitHubLineReviewTransport: Sendable {
+    func pinnedDiff(_ pull: ForgePullRequest) async throws -> ForgePullDiff
     func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread>
     func submitLineReview(_ pull: ForgePullRequest, event: String, body: String,
-                          comments: [ForgeLineComment], expectedHeadSHA: String) async throws
+                          comments: [ForgeLineComment]) async throws
     func reply(to threadID: String, body: String) async throws
     func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws
 }
@@ -89,11 +113,11 @@ extension GitHubForge {
     }
 
     public func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
-                       comments: [ForgeLineComment], expectedHeadSHA: String) async throws {
+                       comments: [ForgeLineComment]) async throws {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
         try await github {
             try await lineReviews().submitLineReview(pull, event: Self.event(verdict), body: body,
-                                                     comments: comments, expectedHeadSHA: expectedHeadSHA)
+                                                     comments: comments)
         }
     }
 
