@@ -650,6 +650,20 @@ extension ForgeAutomationTests {
 }
 
 extension ForgeAutomationTests {
+    func testTokenChangeAfterConfirmedReplyPreservesSuccess() async throws {
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "first")
+        let forge = GitHubForge(client: transport)
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"b"}}}}
+        """)
+        try await forge.github(reviewWrite: true) {
+            try await transport.reply(to: "t1", body: "Updated")
+            // Switch after validation, before the credential scope returns.
+            await transport.setToken("second")
+        }
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["POST"])
+    }
+
     func testReplyAndToggleResolutionByThreadID() async throws {
         let forge: any Forge = makeGitHub()
         StubURLProtocol.stub("graphql", status: 200, body: """

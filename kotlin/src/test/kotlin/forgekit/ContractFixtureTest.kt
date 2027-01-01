@@ -4,6 +4,7 @@ import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -691,6 +692,33 @@ class ContractFixtureTest {
         assertTrue(type.declaredConstructors.any { it.parameterCount == 19 && it.isSynthetic })
         assertTrue(type.declaredMethods.any { it.name == "copy" && it.parameterCount == 17 })
         assertTrue(type.declaredMethods.any { it.name == "copy\$default" && it.parameterCount == 20 })
+    }
+
+    @Test
+    fun cancellationAfterSendingAReplyStaysCancellation() = runBlocking {
+        val host = ForgeHost.github
+        val sent = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { req, res ->
+            calls.incrementAndGet()
+            req.body!!.writeTo(Buffer())
+            sent.complete(Unit)
+            check(release.await(4, TimeUnit.SECONDS)) { "Timed out waiting to release reply" }
+            res.code(200).body("""{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"b"}}}}""".toResponseBody()).build()
+        })
+        val writer = async {
+            assertFailsWith<CancellationException> { forge.reply("t1", "Hi") }
+        }
+        try {
+            withTimeout(2_000) { sent.await() }
+            writer.cancel()
+            withTimeout(1_000) { writer.join() }
+            assertTrue(writer.isCancelled)
+            assertEquals(1, calls.get())
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test

@@ -68,10 +68,10 @@ public struct GitHubForge: Forge {
 
     /// Runs requests made on `base` directly and rethrows what they fail with
     /// as `ForgeError`, as `client` does for the rest.
-    func github<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
+    func github<T: Sendable>(reviewWrite: Bool = false, _ work: @Sendable () async throws -> T) async throws -> T {
         do {
             if let transport = base as? GitHubHTTPTransport {
-                return try await transport.withCredential(work)
+                return try await transport.withCredential(reviewWrite: reviewWrite, work)
             }
             return try await work()
         } catch {

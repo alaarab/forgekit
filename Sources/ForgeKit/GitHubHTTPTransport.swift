@@ -79,11 +79,13 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     /// Keep an operation's account across actor hops, including the gap
     /// between reading a pull's node ID and submitting its mutation.
-    func withCredential<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
+    func withCredential<T: Sendable>(reviewWrite: Bool = false,
+                                     _ work: @Sendable () async throws -> T) async throws -> T {
         let expected = Self.operationGeneration ?? generation
         try checkGeneration(expected)
         let result = try await Self.$operationGeneration.withValue(expected, operation: work)
-        try checkGeneration(expected)
+        // A validated review write has already succeeded under the original account.
+        if !reviewWrite { try checkGeneration(expected) }
         return result
     }
 

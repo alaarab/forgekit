@@ -318,9 +318,12 @@ public protocol Forge: Sendable {
                 expectedHeadSHA: String) async throws
     func reviewDiff(of pull: ForgePullRequest) async throws -> ForgePullDiff
     func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread>
+    /// Cancellation may occur after the review was sent. Check the pull request before retrying.
     func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
                 comments: [ForgeLineComment]) async throws
+    /// Cancellation may occur after the reply was sent. Check the thread before retrying.
     func reply(to threadID: String, body: String) async throws
+    /// Cancellation may occur after the change was sent. Check the thread state before retrying.
     func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws
     /// Issues in one repo, newest activity first by each host's order. `query`
     /// searches titles and bodies where the host supports it.

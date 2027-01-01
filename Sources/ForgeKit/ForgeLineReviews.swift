@@ -93,9 +93,12 @@ public struct ForgeReviewThread: Codable, Hashable, Sendable, Identifiable {
 public protocol GitHubLineReviewTransport: Sendable {
     func pinnedDiff(_ pull: ForgePullRequest) async throws -> ForgePullDiff
     func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread>
+    /// Cancellation may occur after the review was sent. Check the pull request before retrying.
     func submitLineReview(_ pull: ForgePullRequest, event: String, body: String,
                           comments: [ForgeLineComment]) async throws
+    /// Cancellation may occur after the reply was sent. Check the thread before retrying.
     func reply(to threadID: String, body: String) async throws
+    /// Cancellation may occur after the change was sent. Check the thread state before retrying.
     func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws
 }
 
@@ -120,17 +123,17 @@ extension GitHubForge {
     public func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
                        comments: [ForgeLineComment]) async throws {
         guard pull.repo.host == host else { throw ForgeError.invalidHost }
-        try await github {
+        try await github(reviewWrite: true) {
             try await lineReviews().submitLineReview(pull, event: Self.event(verdict), body: body,
                                                      comments: comments)
         }
     }
 
     public func reply(to threadID: String, body: String) async throws {
-        try await github { try await lineReviews().reply(to: threadID, body: body) }
+        try await github(reviewWrite: true) { try await lineReviews().reply(to: threadID, body: body) }
     }
 
     public func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws {
-        try await github { try await lineReviews().setReviewThreadResolved(threadID, resolved: resolved) }
+        try await github(reviewWrite: true) { try await lineReviews().setReviewThreadResolved(threadID, resolved: resolved) }
     }
 }
