@@ -41,6 +41,9 @@ public struct GitHubForge: Forge {
         if !(client is any GitHubCodeTransport) {
             capabilities.remove(.codeBrowsing)
         }
+        if !(client is any GitHubLineReviewTransport) {
+            capabilities.remove(.lineComments)
+        }
         self.capabilities = capabilities
     }
 
