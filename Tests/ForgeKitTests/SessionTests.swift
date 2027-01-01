@@ -567,6 +567,59 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
     }
 
+    func testFailedRenewalUsesCompetingSignInForPendingRequest() async throws {
+        try await assertCompetingSignIn(status: 500, body: "{}")
+    }
+
+    func testUnusableRenewalUsesCompetingSignInForPendingRequest() async throws {
+        try await assertCompetingSignIn(body: "{}")
+    }
+
+    func testReusedRefreshTokenUsesCompetingSignInForPendingRequest() async throws {
+        let data = try Fixture.load("gitboy/oauth-refresh").data
+        let body = String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "fixture-grant-2", with: "fixture-grant-1")
+        try await assertCompetingSignIn(body: body)
+    }
+
+    func testMalformedRenewalUsesCompetingSignInForPendingRequest() async throws {
+        try await assertCompetingSignIn(body: "{")
+    }
+
+    private func assertCompetingSignIn(status: Int = 200, body: String) async throws {
+        let original = Self.valid(45)
+        let newer = ForgeCredential(host: .testGitboy, token: "second", user: original.user,
+                                    scopes: original.scopes, expiresAt: nil, source: .pastedToken)
+        let store = ForgeInMemoryCredentialStore()
+        let account = ForgeAccountID(original)
+        try store.save(original, for: account)
+        StubURLProtocol.stub("auth/oauth/token", status: status, body: body,
+                             beforeResponse: { try? store.save(newer, for: account) })
+        try Fixture.stub("gitboy/user")
+        let client = GitboyClient(credential: original, store: store, session: StubURLProtocol.session())
+        _ = try await client.currentUser()
+        XCTAssertEqual(StubURLProtocol.headers.last?["Authorization"], "Bearer second")
+        XCTAssertEqual(store.credential(for: account), .found(newer))
+    }
+
+    func testSuccessfulRenewalUsesCompetingSignInForPendingRequest() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let account = ForgeAccountID(Self.original)
+        let newer = ForgeCredential(host: .testGitboy, token: "second", user: Self.original.user,
+                                    scopes: Self.original.scopes, expiresAt: nil, source: .pastedToken)
+        try store.save(Self.original, for: account)
+        let data = try Fixture.load("gitboy/oauth-refresh").data
+        StubURLProtocol.stub("auth/oauth/token", status: 200, body: String(decoding: data, as: UTF8.self),
+                             beforeResponse: { try? store.save(newer, for: account) })
+        try Fixture.stub("gitboy/user")
+        let client = Self.client(store: store)
+        _ = try await client.currentUser()
+        XCTAssertEqual(StubURLProtocol.headers.last?["Authorization"], "Bearer second")
+        XCTAssertEqual(store.credential(for: account), .found(newer))
+        let current = try await client.currentCredential()
+        XCTAssertEqual(current, newer)
+    }
+
     func testRemovalDuringRenewalDoesNotResurrectTheAccount() async throws {
         let store = ForgeInMemoryCredentialStore()
         let account = ForgeAccountID(Self.original)

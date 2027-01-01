@@ -177,9 +177,8 @@ actor GitboySession {
             let generation = AccountCredentialStore.generation
             let saved = try read()
             checked = (clock.now, generation)
-            if let marker = pendingMarker, saved.token == marker.token {
-                try replace(marker, with: current)
-                pendingMarker = nil
+            if let marker = pendingMarker, saved == marker {
+                try saveRotation(marker)
                 continue
             }
             if pendingMarker != nil || saved.token != current.token || saved.refreshToken != current.refreshToken {
@@ -240,6 +239,8 @@ actor GitboySession {
         do {
             next = try await transport.exchange(["grant_type": "refresh_token", "refresh_token": grant],
                                                 source: saved.source, deadline: deadline)
+            guard next.refreshToken != grant, next.token != saved.token,
+                  ForgeAccountID(next) == ForgeAccountID(saved) else { throw ForgeError.invalidResponse }
         } catch GitboyOAuthError.invalidGrant {
             refusedGrants.insert(grant)
             return nil
@@ -253,13 +254,28 @@ actor GitboySession {
             } else {
                 retryAfter = Date().addingTimeInterval(3)
             }
+            let latest = try read()
+            if latest != marker && latest != saved {
+                adopt(latest)
+                return nil
+            }
             throw error
         }
-        guard next.refreshToken != grant, next.token != saved.token,
-              ForgeAccountID(next) == ForgeAccountID(saved) else { throw ForgeError.invalidResponse }
         adopt(next)
-        do { try replace(marker, with: next) }
+        do { try saveRotation(marker) }
         catch ForgeSessionError.storage { pendingMarker = marker }
-        return next
+        return current == next ? next : nil
+    }
+
+    private func saveRotation(_ marker: ForgeCredential) throws {
+        do {
+            try store?.replace(marker, with: current)
+        } catch {
+            let latest = try read()
+            guard latest != marker else { throw ForgeSessionError.storage }
+            // A different sign-in won. Recheck its lifetime in the rotation loop.
+            if latest != current { adopt(latest) }
+        }
+        pendingMarker = nil
     }
 }

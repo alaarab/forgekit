@@ -465,6 +465,40 @@ extension ForgeRunsTests {
         XCTAssertTrue(try parser.finish() == nil, "nothing is left to flush after the event is taken")
     }
 
+    func testReconnectedLogRequiresContiguousByteOffsetsAfterReplays() async throws {
+        for offset in [6, 3, 9, 5] {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("/log/stream", status: 200, body: """
+            event: log
+            id: 6
+            data: {"offset":0,"text":"abcdé"}
+            """)
+            StubURLProtocol.stub("/log/stream", status: 200, body: """
+            event: log
+            id: 6
+            data: {"offset":0,"text":"abcdé"}
+
+            event: log
+            id: \(offset + 4)
+            data: {"offset":\(offset),"text":"😀"}
+
+            event: done
+            data: {"status":"success"}
+            """)
+            let client = makeGitboy()
+            var events: [ForgeLogEvent] = []
+            do {
+                for try await event in client.liveLog(of: makeJob(run: makeRun())) { events.append(event) }
+                XCTAssertEqual(offset, 6)
+                XCTAssertEqual(events, [.text("abcdé"), .text("😀"), .finished(.success)])
+            } catch ForgeError.invalidResponse {
+                XCTAssertNotEqual(offset, 6)
+                XCTAssertEqual(events, [.text("abcdé")])
+            }
+            XCTAssertTrue(StubURLProtocol.requests.last?.url.hasSuffix("?offset=6") == true)
+        }
+    }
+
     func testGitboyRetriesPartialFinalLogFrameFromTheLastCompleteOffset() async throws {
         ForgeHeaderRecorder.reset(status: 200, body: """
         event: log

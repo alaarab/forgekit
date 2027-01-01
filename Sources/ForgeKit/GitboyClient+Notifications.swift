@@ -12,7 +12,7 @@ extension GitboyClient {
             throw ForgeError.invalidResponse
         }
         let items = ForgeNotification.unreadFirst(page.items.map { $0.notification(host: host) })
-        return ForgePage(items: items, next: page.nextCursor)
+        return ForgePage(items: items, next: page.nextCursor?.isEmpty == false ? page.nextCursor : nil)
     }
 
     /// Mark a gitboy inbox item as read. Requires write:user.

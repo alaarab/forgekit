@@ -189,6 +189,60 @@ final class ForgeCodeTests: XCTestCase {
         }
     }
 
+    func testGitboyEmptyCursorsEndPagination() async throws {
+        let (forge, repo) = makeForge(.testGitboy)
+        StubURLProtocol.stub("/branches", status: 200, body: #"{"branches":[],"next_cursor":""}"#)
+        StubURLProtocol.stub("/notifications", status: 200, body: #"{"items":[],"next_cursor":""}"#)
+        let branches = try await forge.branches(in: repo, cursor: nil)
+        XCTAssertNil(branches.next)
+        let inbox = try await forge.notifications(unreadOnly: false, cursor: nil)
+        XCTAssertNil(inbox.next)
+        var list = ForgePagedList<ForgeNotification>()
+        list.append(inbox)
+        XCTAssertFalse(list.hasMore)
+    }
+
+    func testTreeAndPreviewsPinTheReportedDefaultEvenWhenTheServerDefaultChanges() async throws {
+        for host in [ForgeHost.testGitboy, .github] {
+            StubURLProtocol.reset()
+            let (forge, repo) = makeForge(host)
+            let tree = host == .github ? "/contents" : "/tree"
+            StubURLProtocol.stub(tree, status: 200, body: host == .github ? "[]" : #"{"entries":[]}"#)
+            _ = try await forge.tree(in: repo, ref: nil, path: "")
+            XCTAssertEqual(try query(0)["ref"], "main")
+            let file = host == .github ? "/contents/doc" : "/media"
+            for branch in ["release", "main"] {
+                let suffix = branch == "main" ? "?ref=main" : ""
+                let encoded = Data(branch.utf8).base64EncodedString()
+                let blob = """
+                {"type":"file","path":"doc","size":\(branch.utf8.count),"encoding":"base64","content":"\(encoded)"}
+                """
+                StubURLProtocol.stub(file + suffix, status: 200, body: host == .github ? blob : branch)
+                StubURLProtocol.stub("/readme" + suffix, status: 200, body: blob)
+            }
+            let preview = try await forge.file(in: repo, ref: nil, path: "doc", maxBytes: 32)
+            let readme = try await forge.readme(in: repo, ref: nil)
+            for (index, result) in [preview, try XCTUnwrap(readme)].enumerated() {
+                XCTAssertEqual(try query(index + 1)["ref"], "main")
+                XCTAssertEqual(result.ref, "main")
+                XCTAssertEqual(result.text, "main")
+            }
+        }
+    }
+
+    func testGitHubRawReadmeUsesTheSameDefaultAsMetadata() async throws {
+        let (forge, repo) = makeForge(.github)
+        StubURLProtocol.stub("/readme", status: 200, body: """
+        {"type":"file","path":"docs/README.md","size":4,"encoding":"none"}
+        """)
+        StubURLProtocol.stub("/contents/docs/README.md?ref=main", status: 200, body: "main")
+        let readme = try await forge.readme(in: repo, ref: nil)
+        XCTAssertEqual(readme?.text, "main")
+        XCTAssertEqual(readme?.ref, "main")
+        XCTAssertEqual(try query(0)["ref"], "main")
+        XCTAssertEqual(try query(1)["ref"], "main")
+    }
+
     func testGitboyPagesBranchesAndPeeledTags() async throws {
         let (forge, repo) = makeForge(.testGitboy)
         StubURLProtocol.stub("/branches", status: 200, body: """

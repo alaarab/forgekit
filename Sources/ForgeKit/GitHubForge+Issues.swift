@@ -89,6 +89,7 @@ extension GitHubForge {
     private func loadIssue(in repo: ForgeRepo, number: Int) async throws -> ForgeIssueDetail {
         guard repo.host == host else { throw ForgeError.invalidHost }
         let dto = try await client.issue(owner: repo.owner, repo: repo.name, number: number)
+        guard !dto.isPull else { throw ForgeError.notFound }
         let comments = try await client.issueComments(owner: repo.owner, repo: repo.name, number: number)
         return ForgeIssueDetail(issue: dto.forgeIssue(repo: repo),
                                 body: dto.body ?? "",
