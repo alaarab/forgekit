@@ -72,9 +72,21 @@ extension GitHubHTTPTransport: GitHubPullAutomationTransport {
     /// One GraphQL mutation. GitHub answers a refused mutation with 200 and
     /// an `errors` list, so that list is read as the failure it is.
     private func graphQL(_ query: String, result: String, variables: [String: String]) async throws {
+        let payload = try await graphQLData(query, variables: variables)
+        // Disabling auto-merge and marking ready also accept the empty
+        // acknowledgement supported by existing transports.
+        if payload.isEmpty && result != "enablePullRequestAutoMerge" { return }
+        guard payload[result] is [String: Any] else { throw GitHubError.invalidResponse }
+    }
+
+    func graphQLData(_ query: String, variables: [String: Any]) async throws -> [String: Any] {
         let body = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
         let (data, http) = try await request("graphql", method: "POST", body: body)
         try Self.ensureOK(http, data: data, method: "POST", path: "graphql")
+        return try Self.graphQLPayload(data)
+    }
+
+    static func graphQLPayload(_ data: Data) throws -> [String: Any] {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw GitHubError.invalidResponse
         }
@@ -87,9 +99,6 @@ extension GitHubHTTPTransport: GitHubPullAutomationTransport {
             }
         }
         guard let payload = json["data"] as? [String: Any] else { throw GitHubError.invalidResponse }
-        // Disabling auto-merge and marking ready also accept the empty
-        // acknowledgement supported by existing transports.
-        if payload.isEmpty && result != "enablePullRequestAutoMerge" { return }
-        guard payload[result] is [String: Any] else { throw GitHubError.invalidResponse }
+        return payload
     }
 }

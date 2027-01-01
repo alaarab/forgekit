@@ -51,3 +51,17 @@ public final class GitHubHTTPSOnlyRedirectPolicy: NSObject, URLSessionTaskDelega
         completionHandler(request.url.map(GitHubLogURL.isHTTPS) == true ? request : nil)
     }
 }
+
+/// A review mutation never follows a redirect or supplies a replacement body.
+final class ReviewWritePolicy: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
+        completionHandler(nil)
+    }
+}

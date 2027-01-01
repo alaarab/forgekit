@@ -226,13 +226,15 @@ public struct ForgeCapabilities: OptionSet, Sendable, Hashable {
     /// Follow a CI run until it finishes.
     public static let watchRuns = ForgeCapabilities(rawValue: 1 << 26)
 
+    public static let lineComments = ForgeCapabilities(rawValue: 1 << 27)
+
     /// Everything GitHub can do with ForgeKit's own transport. `GitHubForge`
     /// leaves out what the transport it was given cannot do.
     public static let github: ForgeCapabilities = [
         .issues, .pipelines, .rerunWholeRun, .retryFailed, .runners,
         .pullRequests, .pullComments, .pullDiffs,
         .startRuns, .autoMerge, .updateBranch, .markReady, .issueTriage, .notifications,
-        .codeBrowsing, .watchRuns,
+        .codeBrowsing, .watchRuns, .lineComments,
     ]
     public static let gitboy: ForgeCapabilities = [
         .issues, .pipelines, .liveLogs, .retryFailed, .runners, .pauseRunners,
@@ -314,6 +316,15 @@ public protocol Forge: Sendable {
     /// reviewed by accident.
     func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
                 expectedHeadSHA: String) async throws
+    func reviewDiff(of pull: ForgePullRequest) async throws -> ForgePullDiff
+    func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread>
+    /// Cancellation may occur after the review was sent. Check the pull request before retrying.
+    func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
+                comments: [ForgeLineComment]) async throws
+    /// Cancellation may occur after the reply was sent. Check the thread before retrying.
+    func reply(to threadID: String, body: String) async throws
+    /// Cancellation may occur after the change was sent. Check the thread state before retrying.
+    func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws
     /// Issues in one repo, newest activity first by each host's order. `query`
     /// searches titles and bodies where the host supports it.
     func issues(in repo: ForgeRepo, state: ForgeStateFilter, query: String?, cursor: String?) async throws -> ForgePage<ForgeIssue>
@@ -453,6 +464,27 @@ public protocol Forge: Sendable {
 }
 
 extension Forge {
+    public func reviewDiff(of pull: ForgePullRequest) async throws -> ForgePullDiff {
+        try refuse("load a diff for line comments")
+    }
+
+    public func reviewThreads(on pull: ForgePullRequest, cursor: String?) async throws -> ForgePage<ForgeReviewThread> {
+        try refuse("read review threads")
+    }
+
+    public func review(_ pull: ForgePullRequest, verdict: ForgeReviewVerdict, body: String,
+                       comments: [ForgeLineComment]) async throws {
+        return try refuse("submit line comments")
+    }
+
+    public func reply(to threadID: String, body: String) async throws {
+        return try refuse("reply to a review thread")
+    }
+
+    public func setReviewThreadResolved(_ threadID: String, resolved: Bool) async throws {
+        return try refuse("change review thread resolution")
+    }
+
     private func refuse<T>(_ what: String) throws -> T {
         throw ForgeError.server(status: 0, message: "This host can't \(what).")
     }

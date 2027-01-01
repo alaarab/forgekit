@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- Swift and Kotlin can page through GitHub review threads, reply, resolve
+  and reopen them, and submit line or range comments pinned to the displayed
+  diff. These writes report `ForgeSubmissionUncertain` if confirmation is
+  lost. Check Swift’s `.lineComments` or Kotlin’s `forge.supportsLineComments`
+  before use. Both are off on gitboy.
+
 ## 0.4.0
 
 Swift and Kotlin share one version number from here on.

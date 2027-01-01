@@ -157,6 +157,21 @@ interface Forge {
     ): ForgePage<ForgePullRequest>
     suspend fun pullRequest(repo: ForgeRepo, number: Int): ForgePullRequestDetail
     suspend fun pullReviews(repo: ForgeRepo, number: Int): List<ForgeReview>
+    suspend fun reviewDiff(repo: ForgeRepo, number: Int): ForgePullDiff =
+        throw ForgeError.Unsupported("This host cannot load a diff for line comments.")
+    suspend fun reviewThreads(repo: ForgeRepo, number: Int, cursor: String? = null): ForgePage<ForgeReviewThread> =
+        throw ForgeError.Unsupported("This host cannot read review threads.")
+    /** Cancellation may occur after the review was sent. Check the pull request before retrying. */
+    suspend fun review(
+        repo: ForgeRepo, number: Int, verdict: ForgeReviewVerdict, body: String,
+        comments: List<ForgeLineComment>,
+    ): Unit = throw ForgeError.Unsupported("This host cannot submit line comments.")
+    /** Cancellation may occur after the reply was sent. Check the thread before retrying. */
+    suspend fun reply(threadID: String, body: String): Unit =
+        throw ForgeError.Unsupported("This host cannot reply to a review thread.")
+    /** Cancellation may occur after the change was sent. Check the thread state before retrying. */
+    suspend fun setReviewThreadResolved(threadID: String, resolved: Boolean): Unit =
+        throw ForgeError.Unsupported("This host cannot change review thread resolution.")
     suspend fun pullChecks(repo: ForgeRepo, headSHA: String): List<ForgeCheck>
     suspend fun pullDiff(repo: ForgeRepo, number: Int): ForgePullDiff
     suspend fun issues(

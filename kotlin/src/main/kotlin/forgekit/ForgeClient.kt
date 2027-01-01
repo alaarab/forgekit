@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -228,6 +229,68 @@ class ForgeClient internal constructor(
         return mapping.pullDetail(row, pull, reviews, checks)
     }
 
+    private suspend fun reviewWrite(path: List<String>, payload: JsonObject, status: Int): JsonObject {
+        val token = bearer().token
+        val result = try {
+            http.send(path, token, "POST", body = payload, reviewWrite = true)
+        } catch (error: ForgeError.RedirectRejected) {
+            throw error
+        } catch (error: IOException) {
+            throw ForgeSubmissionUncertain(error)
+        }
+        if (result.status == 408 || result.status >= 500) throw ForgeSubmissionUncertain()
+        if (result.status !in 200..299) throw result.error(host.kind)
+        if (result.status != status) throw ForgeSubmissionUncertain()
+        return try {
+            result.json().obj()
+        } catch (error: ForgeError.InvalidResponse) {
+            throw ForgeSubmissionUncertain(error)
+        }
+    }
+
+    private val lineReviews = GitHubLineReviews { payload, mutation ->
+        if (mutation) reviewWrite(listOf("graphql"), payload, 200)
+        else request(listOf("graphql"), method = "POST", body = payload).json().obj()
+    }
+
+    override suspend fun reviewThreads(repo: ForgeRepo, number: Int, cursor: String?): ForgePage<ForgeReviewThread> {
+        if (!supportsLineComments) return super.reviewThreads(repo, number, cursor)
+        requireHost(repo.host)
+        return lineReviews.threads(repo, number, cursor)
+    }
+
+    override suspend fun review(
+        repo: ForgeRepo, number: Int, verdict: ForgeReviewVerdict, body: String,
+        comments: List<ForgeLineComment>,
+    ) {
+        if (!supportsLineComments) return super.review(repo, number, verdict, body, comments)
+        val expectedHeadSHA = comments.firstOrNull()?.position?.headSHA?.takeIf(String::isNotBlank)
+            ?: throw ForgeError.Validation("Review lines require a diff with a known head.")
+        val path = pullPath(repo, number)
+        val payload = lineReviewPayload(verdict, body, comments, expectedHeadSHA)
+        val sha = request(path).json().obj().obj("head")?.nonEmpty("sha") ?: throw ForgeError.InvalidResponse()
+        if (sha != expectedHeadSHA) throw ForgeError.Conflict("The branch moved. Reload before reviewing.")
+        val review = reviewWrite(path + "reviews", payload, 200)
+        val state = when (verdict) {
+            ForgeReviewVerdict.approve -> "APPROVED"
+            ForgeReviewVerdict.requestChanges -> "CHANGES_REQUESTED"
+            ForgeReviewVerdict.comment -> "COMMENTED"
+        }
+        if ((review["id"] as? JsonPrimitive)?.isString != false || (review.long("id") ?: 0L) <= 0L ||
+            review.text("commit_id") != expectedHeadSHA || review.text("state") != state
+        ) throw ForgeSubmissionUncertain()
+    }
+
+    override suspend fun reply(threadID: String, body: String) {
+        if (!supportsLineComments) return super.reply(threadID, body)
+        lineReviews.reply(threadID, body)
+    }
+
+    override suspend fun setReviewThreadResolved(threadID: String, resolved: Boolean) {
+        if (!supportsLineComments) return super.setReviewThreadResolved(threadID, resolved)
+        lineReviews.setResolved(threadID, resolved)
+    }
+
     override suspend fun pullReviews(repo: ForgeRepo, number: Int): List<ForgeReview> {
         val path = pullPath(repo, number)
         if (!gitboy) return githubCollection(path + "reviews").mapNotNull(mapping::review)
@@ -283,6 +346,17 @@ class ForgeClient internal constructor(
             githubCollection(path + listOf("commits", headSHA, "check-runs"), "check_runs").mapNotNull(mapping::check)
         }
         return checks.sortedWith(compareBy<ForgeCheck> { it.state }.thenBy { it.name })
+    }
+
+    override suspend fun reviewDiff(repo: ForgeRepo, number: Int): ForgePullDiff {
+        if (!supportsLineComments) return super.reviewDiff(repo, number)
+        val path = pullPath(repo, number)
+        val revision = request(path).json().obj()
+        fun sha(ref: String) = revision.obj(ref)?.text("sha")?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) }
+            ?: throw ForgeError.InvalidResponse()
+        val head = sha("head")
+        val compare = repoPath(repo) + listOf("compare", "${sha("base")}...$head")
+        return ForgePullDiff(request(compare, accept = "application/vnd.github.diff").body, head)
     }
 
     override suspend fun pullDiff(repo: ForgeRepo, number: Int): ForgePullDiff {

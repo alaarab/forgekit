@@ -47,13 +47,13 @@ internal fun String?.instant(): Instant? = this?.let { runCatching { Instant.par
 internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClient) {
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
-    private val grants = http.newBuilder().retryOnConnectionFailure(false)
+    private val oneShotClient = http.newBuilder().retryOnConnectionFailure(false)
         .callTimeout(grantTimeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS).build()
 
     suspend fun send(
         path: List<String>, token: String?, method: String = "GET", query: Map<String, String?> = emptyMap(),
         body: JsonObject? = null, accept: String = "application/json", limit: Long = 16L * 1024 * 1024,
-        signedLog: Boolean = false,
+        signedLog: Boolean = false, reviewWrite: Boolean = false,
     ): ForgeResponse {
         val url = host.apiBase.newBuilder().apply {
             path.forEach { addPathSegment(segment(it)) }
@@ -68,7 +68,7 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
                 "POST", "PATCH", "PUT" -> payload.toRequestBody(jsonMediaType)
                 else -> null
             }
-            method(method, if (grant && requestBody != null) GrantBody(requestBody) else requestBody)
+            method(method, if ((grant || reviewWrite) && requestBody != null) OneShotBody(requestBody, grant) else requestBody)
         }.build()
         var signedDownload = false
         repeat(6) {
@@ -92,12 +92,12 @@ internal class ForgeHttp(val host: ForgeHost, client: OkHttpClient = defaultClie
 
     private suspend fun execute(request: Request, limit: Long): ForgeResponse =
         suspendCancellableCoroutine { continuation ->
-            val grant = request.body as? GrantBody
-            val call = (if (grant == null) http else grants).newCall(request)
+            val oneShot = request.body as? OneShotBody
+            val call = (if (oneShot == null) http else oneShotClient).newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(if (grant?.sent == false) GrantNotSent(e) else e)
+                    continuation.resumeWithException(if (oneShot?.grant == true && !oneShot.sent) GrantNotSent(e) else e)
                 }
 
                 override fun onResponse(call: Call, response: Response) {
@@ -125,13 +125,15 @@ private val scopeName = Regex("[A-Za-z0-9_]+:[A-Za-z0-9_]+")
 
 internal class GrantNotSent(cause: IOException) : IOException("Could not connect to renew the grant.", cause)
 
-private class GrantBody(private val body: RequestBody) : RequestBody() {
+private class OneShotBody(private val body: RequestBody, val grant: Boolean) : RequestBody() {
     @Volatile var sent = false
         private set
     override fun isOneShot() = true
     override fun contentType() = body.contentType()
     override fun contentLength() = body.contentLength()
+    @Synchronized
     override fun writeTo(sink: BufferedSink) {
+        if (sent) throw IOException("Cannot resend a one-shot body.")
         sent = true
         body.writeTo(sink)
     }

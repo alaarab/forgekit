@@ -452,3 +452,235 @@ extension ForgeAutomationTests {
         XCTAssertNil(plain.autoMerge)
     }
 }
+
+extension ForgeAutomationTests {
+    func testLineReviewChecksHeadBeforePostingOneReview() async throws {
+        let forge: any Forge = makeGitHub()
+        XCTAssertTrue(forge.capabilities.contains(.lineComments))
+        let diff = ForgePullDiff(text: "patch", headSHA: headSHA)
+        let comments = [
+            ForgeLineComment(position: .init(diff: diff, oldPath: "leaf", oldLine: 4), body: "Deleted"),
+            ForgeLineComment(position: .init(diff: diff, oldPath: "old", newPath: "leaf", oldLine: 8, newLine: 9),
+                             body: "Range", newStartLine: 6),
+        ]
+        StubURLProtocol.stub("pulls/7", status: 200, body: #"{"head":{"sha":"moved"}}"#)
+        let error = await forgeError {
+            try await forge.review(self.pull(.github), verdict: .comment, body: "Notes",
+                                   comments: comments)
+        }
+        guard case .conflict? = error else { return XCTFail("Expected conflict") }
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
+        StubURLProtocol.reset()
+        StubURLProtocol.stub("pulls/7", status: 200, body: #"{"head":{"sha":"\#(headSHA)"}}"#)
+        StubURLProtocol.stub("pulls/7/reviews", status: 200,
+                             body: #"{"id":1,"state":"CHANGES_REQUESTED","commit_id":"\#(headSHA)"}"#)
+        try await forge.review(pull(.github), verdict: .requestChanges, body: "Notes",
+                               comments: comments)
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET", "POST"])
+        let payload = try lastBody()
+        XCTAssertEqual(payload["event"] as? String, "REQUEST_CHANGES")
+        XCTAssertEqual(payload["commit_id"] as? String, headSHA)
+        let rows = try XCTUnwrap(payload["comments"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?["side"] as? String, "LEFT")
+        XCTAssertNil(rows.first?["start_line"])
+        XCTAssertEqual(rows.last?["path"] as? String, "leaf")
+        XCTAssertEqual(rows.last?["line"] as? Int, 9)
+        XCTAssertEqual(rows.last?["start_side"] as? String, "RIGHT")
+        XCTAssertEqual(rows.last?["start_line"] as? Int, 6)
+    }
+
+    func testLineReviewRejectsUnconfirmedWrites() async throws {
+        for (status, answer) in [(200, "[]"), (200, "{}"), (200, #"{"id":1,"head":{}}"#),
+                                 (200, #"{"id":1,"commit_id":"other","state":"COMMENTED"}"#), (408, "")] {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("pulls/7", status: 200, body: #"{"head":{"sha":"\#(headSHA)"}}"#)
+            StubURLProtocol.stub("pulls/7/reviews", status: status, body: answer)
+            do {
+                try await makeGitHub().review(pull(.github), verdict: .comment, body: "Notes",
+                    comments: [ForgeLineComment(position: .init(diff: ForgePullDiff(text: "", headSHA: headSHA),
+                                                                newPath: "a", newLine: 1), body: "Hi")])
+                XCTFail("Unconfirmed review accepted")
+            } catch let error as ForgeSubmissionUncertain {
+                XCTAssertTrue(error.localizedDescription.contains("may have been sent"))
+            }
+            XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET", "POST"])
+        }
+    }
+
+    func testReviewWritePolicyDeclinesRedirects() throws {
+        let url = try XCTUnwrap(URL(string: "https://api.github.com/graphql"))
+        let target = try XCTUnwrap(URL(string: "https://api.github.com/moved"))
+        let task = URLSession.shared.dataTask(with: url)
+        defer { task.cancel() }
+        for status in [302, 307] {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status,
+                httpVersion: "HTTP/1.1", headerFields: ["Location": target.absoluteString]))
+            let decision = expectation(description: "Reject redirect")
+            ReviewWritePolicy().urlSession(.shared, task: task, willPerformHTTPRedirection: response,
+                                            newRequest: URLRequest(url: target)) { next in
+                XCTAssertNil(next)
+                decision.fulfill()
+            }
+            wait(for: [decision], timeout: 1)
+        }
+    }
+
+    func testReviewWriteRejectsSameOriginRedirects() async {
+        // Corelibs traps on URLProtocol redirect callbacks. Exercise the HTTP
+        // response here and the delegate decision separately on those platforms.
+        #if canImport(FoundationNetworking)
+        let simulateRedirect = false
+        #else
+        let simulateRedirect = true
+        #endif
+        for status in [302, 307] {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("graphql", status: status,
+                                 headers: ["Location": "https://api.github.com/moved"], redirect: simulateRedirect)
+            let error = await forgeError { try await self.makeGitHub().reply(to: "t", body: "Hi") }
+            guard case .server(status, _)? = error else { return XCTFail("Expected redirect rejection") }
+            XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["POST"])
+        }
+    }
+
+    func testPartialReplyErrorsLeaveSubmissionUncertain() async throws {
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"addPullRequestReviewThreadReply":{"comment":null}},
+         "errors":[{"message":"Unavailable","path":["addPullRequestReviewThreadReply","comment","id"]}]}
+        """)
+        do {
+            try await makeGitHub().reply(to: "t", body: "Hi")
+            XCTFail("Reply was not confirmed")
+        } catch is ForgeSubmissionUncertain {}
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["POST"])
+    }
+
+    func testMalformedMutationAnswers() async throws {
+        StubURLProtocol.stub("graphql", status: 200,
+                             body: #"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":" "}}}}"#)
+        StubURLProtocol.stub("graphql", status: 200,
+                             body: #"{"data":{"resolveReviewThread":{"thread":{"id":"t","isResolved":1}}}}"#)
+        do {
+            try await makeGitHub().reply(to: "t", body: "Hi")
+            XCTFail("Blank comment ID")
+        } catch is ForgeSubmissionUncertain {}
+        do {
+            try await makeGitHub().setReviewThreadResolved("t", resolved: true)
+            XCTFail("Non-boolean resolution")
+        } catch is ForgeSubmissionUncertain {}
+    }
+
+    func testLostMutationAnswer() async throws {
+        StubURLProtocol.fail("graphql", with: .networkConnectionLost)
+        for reply in [true, false] {
+            do {
+                if reply { try await makeGitHub().reply(to: "t", body: "Hi") }
+                else { try await makeGitHub().setReviewThreadResolved("t", resolved: true) }
+                XCTFail("Missing answer")
+            } catch let error as ForgeSubmissionUncertain {
+                XCTAssertTrue(error.localizedDescription.contains("may have been sent"))
+            }
+        }
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["POST", "POST"])
+    }
+
+    func testUnknownOrMixedDiffHeadsFailLocally() async {
+        for heads: [String?] in [[nil], [headSHA, "other"]] {
+            let comments = heads.map {
+                ForgeLineComment(position: .init(diff: ForgePullDiff(text: "", headSHA: $0),
+                                                  newPath: "leaf", newLine: 1), body: "Hi")
+            }
+            let error = await forgeError {
+                try await self.makeGitHub().review(self.pull(.github), verdict: .comment, body: "", comments: comments)
+            }
+            guard case .validation? = error else { return XCTFail("Expected validation") }
+        }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    private var threadPage: String {
+        """
+        {"data":{"repository":{"pullRequest":{"reviewThreads":{
+          "pageInfo":{"hasNextPage":true,"endCursor":"next"},
+          "nodes":[{"id":"t1","path":"leaf","diffSide":"LEFT","line":null,"originalLine":4,
+          "isResolved":true,"isOutdated":true,"comments":{
+            "nodes":[{"id":"a","author":{"login":"fernfox"},"body":"Root"}],
+            "pageInfo":{"hasNextPage":true,"endCursor":"more"}}}]
+        }}}}}
+        """
+    }
+
+    func testOutdatedThreadAndLaterReply() async throws {
+        StubURLProtocol.stub("graphql", status: 200, body: threadPage)
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"node":{"comments":{"nodes":[{"id":"b","author":null,"body":"Reply"}],
+          "pageInfo":{"hasNextPage":false}}}}}
+        """)
+        let page = try await makeGitHub().reviewThreads(on: pull(.github), cursor: "here")
+        XCTAssertEqual(page.next, "next")
+        let thread = try XCTUnwrap(page.items.first)
+        XCTAssertTrue(thread.isOutdated && thread.isResolved)
+        XCTAssertEqual(thread.line, 4)
+        XCTAssertEqual(thread.position.oldPath, "leaf")
+        XCTAssertEqual(thread.position.oldLine, 4)
+        XCTAssertNil(thread.position.newLine)
+        XCTAssertEqual(thread.author, "fernfox")
+        XCTAssertEqual(thread.replies.first?.body, "Reply")
+        XCTAssertEqual((try lastBody()["variables"] as? [String: String])?["after"], "more")
+    }
+
+    func testFailedReplyPageFailsWholeRead() async {
+        StubURLProtocol.stub("graphql", status: 200, body: threadPage)
+        StubURLProtocol.stub("graphql", status: 200, body: #"{"data":{"node":null},"errors":[{"message":"Denied"}]}"#)
+        let error = await forgeError {
+            _ = try await self.makeGitHub().reviewThreads(on: self.pull(.github), cursor: nil)
+        }
+        XCTAssertNotNil(error)
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    func testGitboyHasNoLineComments() async {
+        let forge: any Forge = makeGitboy()
+        XCTAssertFalse(forge.capabilities.contains(.lineComments))
+        let error = await forgeError { try await forge.reply(to: "t1", body: "Reply") }
+        guard case .server(0, _)? = error else { return XCTFail("Expected unsupported") }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+}
+
+extension ForgeAutomationTests {
+    func testTokenChangeAfterConfirmedReplyPreservesSuccess() async throws {
+        let transport = GitHubHTTPTransport(session: StubURLProtocol.session(), token: "first")
+        let forge = GitHubForge(client: transport)
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"b"}}}}
+        """)
+        try await forge.github(reviewWrite: true) {
+            try await transport.reply(to: "t1", body: "Updated")
+            // Switch after validation, before the credential scope returns.
+            await transport.setToken("second")
+        }
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["POST"])
+    }
+
+    func testReplyAndToggleResolutionByThreadID() async throws {
+        let forge: any Forge = makeGitHub()
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"b"}}}}
+        """)
+        try await forge.reply(to: "t1", body: "Updated")
+        let payload = try lastBody()
+        XCTAssertEqual(payload["variables"] as? [String: String], ["id": "t1", "body": "Updated"])
+        for resolved in [true, false] {
+            let action = resolved ? "resolveReviewThread" : "unresolveReviewThread"
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("graphql", status: 200, body: """
+            {"data":{"\(action)":{"thread":{"id":"t1","isResolved":\(resolved)}}}}
+            """)
+            try await forge.setReviewThreadResolved("t1", resolved: resolved)
+            let query = try XCTUnwrap(try lastBody()["query"] as? String)
+            XCTAssertTrue(query.contains(action + "("))
+        }
+    }
+}

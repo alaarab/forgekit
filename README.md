@@ -35,6 +35,9 @@ The public `ForgeCapabilities.rawValue` uses these bit positions:
 | `.issueTriage` | 22 |
 | `.notifications` | 23 |
 | `.codeBrowsing` | 24 |
+| `.watchAgentSessions` | 25 |
+| `.watchRuns` | 26 |
+| `.lineComments` | 27 |
 
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
@@ -238,6 +241,46 @@ It uses the valid access token and retries saving a new pair on later requests.
 Custom stores shared by multiple writers should implement atomic `replace`.
 Keychain items saved before revisions were added need an ordinary save
 before a conditional replacement or deletion can succeed.
+
+### Line comments in pull request reviews
+
+Check `capabilities.contains(.lineComments)` in Swift or
+`forge.supportsLineComments` in Kotlin (import `forgekit.supportsLineComments`). GitHub supports this with the built-in
+client. gitboy supports whole reviews and conversation comments only.
+
+Call `reviewThreads` with a nil or null cursor, then pass each page’s `next`
+to get more threads. Each thread includes the root comment and all replies.
+An error loading replies fails the page. Outdated threads use the original
+line numbers when current coordinates are missing.
+
+For viewing, `diff(of:)` in Swift and `pullDiff` in Kotlin use GitHub’s pull
+request endpoint. Pull requests read access is sufficient. The returned
+patch has no known head.
+
+For line comments, display the patch from `reviewDiff(of:)` in Swift or
+`reviewDiff(repo, number)` in Kotlin. Comparing the base and head commits
+requires Contents read access on private repositories. Submitting a review
+requires Pull requests write access. Build each
+`ForgeReviewPosition` from that displayed `ForgePullDiff`. A diff without
+a known head is read-only for line comments.
+
+Supply one-based `oldLine` for a deletion or `newLine` for an addition.
+Keep both for context and both `oldPath` and `newPath` for a rename.
+Positions also preserve optional `baseSHA` and `startSHA` from the original
+comparison. GitHub uses the new path and line when available and falls back
+to the old path or line independently. Wrap the position and body in a
+`ForgeLineComment`. For an inclusive range, also set `oldStartLine` or
+`newStartLine` on the comment.
+
+Pass `comments` to `review` with the verdict and body. All comments must
+share one revision. ForgeKit checks the current head and posts one review
+with the displayed commit as `commit_id`. Use the thread’s `id` with
+`reply` or `setReviewThreadResolved`. Pass `false` to reopen a thread.
+
+Catch `ForgeSubmissionUncertain` separately in both languages. A lost or
+unverifiable answer means the change may have been sent. Read the reviews
+or thread before deciding whether to submit again. These writes never
+follow redirects or retry automatically.
 
 ### gitboy runners, reviews and reruns
 

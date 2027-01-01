@@ -79,11 +79,13 @@ public actor GitHubHTTPTransport: GitHubTransport {
 
     /// Keep an operation's account across actor hops, including the gap
     /// between reading a pull's node ID and submitting its mutation.
-    func withCredential<T: Sendable>(_ work: @Sendable () async throws -> T) async throws -> T {
+    func withCredential<T: Sendable>(reviewWrite: Bool = false,
+                                     _ work: @Sendable () async throws -> T) async throws -> T {
         let expected = Self.operationGeneration ?? generation
         try checkGeneration(expected)
         let result = try await Self.$operationGeneration.withValue(expected, operation: work)
-        try checkGeneration(expected)
+        // A validated review write has already succeeded under the original account.
+        if !reviewWrite { try checkGeneration(expected) }
         return result
     }
 
@@ -146,6 +148,29 @@ public actor GitHubHTTPTransport: GitHubTransport {
             etags[etagKey] = etag
         }
         return (data, http)
+    }
+
+    /// Preflight failures are definite. Once handed to URLSession a lost answer is ambiguous.
+    func reviewWrite(_ path: String, body: Data, status: Int) async throws -> Data {
+        let expected = generation
+        var req = try makeRequest(path, method: "POST", accept: "application/vnd.github+json",
+                                  etagKey: nil, body: body)
+        req.httpBodyStream = InputStream(data: body)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.forgeData(for: req, delegate: ReviewWritePolicy())
+            try checkGeneration(expected)
+        } catch {
+            throw ForgeSubmissionUncertain()
+        }
+        guard let http = response as? HTTPURLResponse, http.statusCode != 408, http.statusCode < 500 else {
+            throw ForgeSubmissionUncertain()
+        }
+        try Self.checkRateLimit(http, data: data)
+        try Self.ensureOK(http, data: data, method: "POST", path: path)
+        guard http.statusCode == status else { throw ForgeSubmissionUncertain() }
+        return data
     }
 
     func boundedRequest(_ path: String, accept: String, limit: Int,

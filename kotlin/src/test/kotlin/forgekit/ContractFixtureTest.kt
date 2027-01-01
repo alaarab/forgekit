@@ -4,6 +4,7 @@ import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -683,6 +684,231 @@ class ContractFixtureTest {
         assertNull(old.refreshInProgress)
         assertTrue(!old.expiresSoon())
         assertTrue("fixture-" !in expiring().toString())
+    }
+
+    @Test
+    fun releasedCapabilitySignaturesRemainAvailable() {
+        val type = ForgeCapabilities::class.java
+        assertTrue(type.declaredConstructors.any { it.parameterCount == 19 && it.isSynthetic })
+        assertTrue(type.declaredMethods.any { it.name == "copy" && it.parameterCount == 17 })
+        assertTrue(type.declaredMethods.any { it.name == "copy\$default" && it.parameterCount == 20 })
+    }
+
+    @Test
+    fun cancellationAfterSendingAReplyStaysCancellation() = runBlocking {
+        val host = ForgeHost.github
+        val sent = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { req, res ->
+            calls.incrementAndGet()
+            req.body!!.writeTo(Buffer())
+            sent.complete(Unit)
+            check(release.await(4, TimeUnit.SECONDS)) { "Timed out waiting to release reply" }
+            res.code(200).body("""{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"b"}}}}""".toResponseBody()).build()
+        })
+        val writer = async {
+            assertFailsWith<CancellationException> { forge.reply("t1", "Hi") }
+        }
+        try {
+            withTimeout(2_000) { sent.await() }
+            writer.cancel()
+            withTimeout(1_000) { writer.join() }
+            assertTrue(writer.isCancelled)
+            assertEquals(1, calls.get())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun lostReviewAnswersAndTimeoutsAreUncertain() = runBlocking {
+        val host = ForgeHost.github
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { req, res ->
+            assertTrue(req.body!!.isOneShot())
+            req.body!!.writeTo(Buffer())
+            assertFailsWith<java.io.IOException> { req.body!!.writeTo(Buffer()) }
+            calls++
+            if (calls == 1) throw java.io.IOException("lost")
+            res.code(408).body("".toResponseBody()).build()
+        })
+        assertFailsWith<ForgeSubmissionUncertain> { forge.reply("t1", "Hi") }
+        assertFailsWith<ForgeSubmissionUncertain> { forge.setReviewThreadResolved("t1", true) }
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun rejectRedirectAndMalformedMutationAnswers() = runBlocking {
+        val host = ForgeHost.github
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { _, res ->
+            when (++calls) {
+                1 -> res.code(302).header("Location", "/moved").body("".toResponseBody()).build()
+                2 -> res.code(200).body("""{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":" "}}}}""".toResponseBody()).build()
+                else -> res.code(200).body("""{"data":{"resolveReviewThread":{"thread":{"id":"t","isResolved":1}}}}""".toResponseBody()).build()
+            }
+        })
+        assertFailsWith<ForgeError.RedirectRejected> { forge.reply("t", "Hi") }
+        assertFailsWith<ForgeSubmissionUncertain> { forge.reply("t", "Hi") }
+        assertFailsWith<ForgeSubmissionUncertain> { forge.setReviewThreadResolved("t", true) }
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun partialReplyErrorsLeaveSubmissionUncertain() = runBlocking {
+        val host = ForgeHost.github
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { _, res ->
+            calls++
+            val answer = """{"data":{"addPullRequestReviewThreadReply":{"comment":null}},
+                "errors":[{"message":"Unavailable","path":["addPullRequestReviewThreadReply","comment","id"]}]}"""
+            res.code(200).body(answer.toResponseBody(jsonMediaType)).build()
+        })
+        assertFailsWith<ForgeSubmissionUncertain> { forge.reply("t", "Hi") }
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun pullDiffNeedsOnlyPullRequestReadAccess() = runBlocking {
+        val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
+        var calls = 0
+        val forge = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { req, res ->
+            calls++
+            assertEquals("GET", req.method)
+            assertEquals("/repos/fernfox/grove/pulls/7", req.url.encodedPath)
+            assertEquals("application/vnd.github.diff", req.header("Accept"))
+            res.code(200).body("patch".toResponseBody()).build()
+        })
+        val diff = forge.pullDiff(repo, 7)
+        assertEquals("patch", diff.text)
+        assertNull(diff.headSHA)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun lineCommentsShareOnePinnedReview() = runBlocking {
+        val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
+        val calls = mutableListOf<String>()
+        val head = "b".repeat(40)
+        val base = "a".repeat(40)
+        var sha = head
+        var posted: JsonObject? = null
+        var answer = """{"id":1,"commit_id":"$head","state":"CHANGES_REQUESTED"}"""
+        val forge: Forge = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { req, res ->
+            calls += req.method + " " + req.url.encodedPath
+            val content = when {
+                req.method == "POST" -> {
+                    assertTrue(req.body!!.isOneShot())
+                    posted = forgeJson.parseToJsonElement(Buffer().apply { req.body!!.writeTo(this) }.readUtf8()).obj()
+                    answer
+                }
+                req.url.encodedPath.endsWith("/compare/$base...$head") -> "patch"
+                else -> """{"head":{"sha":"$sha"},"base":{"sha":"$base"}}"""
+            }
+            res.code(200).body(content.toResponseBody(jsonMediaType)).build()
+        })
+        val diff = forge.reviewDiff(repo, 7)
+        assertEquals(head, diff.headSHA)
+        assertEquals("patch", diff.text)
+        calls.clear()
+        val comments = listOf(
+            ForgeLineComment(ForgeReviewPosition(diff, oldPath = "leaf", oldLine = 4, baseSHA = base, startSHA = head), "Deleted"),
+            ForgeLineComment(ForgeReviewPosition(diff, "old", "leaf", 8, 9, base, head), "Range", newStartLine = 6),
+        )
+        assertTrue(forge.supportsLineComments)
+        assertFailsWith<ForgeError.Validation> {
+            forge.review(repo, 7, ForgeReviewVerdict.comment, "", listOf(
+                ForgeLineComment(ForgeReviewPosition(ForgePullDiff("patch"), newPath = "a", newLine = 1), "Hi")))
+        }
+        assertFailsWith<ForgeError.Validation> {
+            val other = ForgeReviewPosition(ForgePullDiff("patch", "other"), newPath = "a", newLine = 1)
+            forge.review(repo, 7, ForgeReviewVerdict.comment, "", comments + ForgeLineComment(other, "Hi"))
+        }
+        assertTrue(calls.isEmpty())
+        sha = "moved"
+        assertFailsWith<ForgeError.Conflict> {
+            forge.review(repo, 7, ForgeReviewVerdict.comment, "Notes", comments)
+        }
+        assertEquals(listOf("GET /repos/fernfox/grove/pulls/7"), calls)
+        sha = head
+        forge.review(repo, 7, ForgeReviewVerdict.requestChanges, "Notes", comments)
+        assertEquals(3, calls.size)
+        assertEquals("POST /repos/fernfox/grove/pulls/7/reviews", calls.last())
+        assertEquals(head, posted?.text("commit_id"))
+        for (bad in listOf("{}", "[]", """{"id":1,"head":{}}""", """{"id":1,"commit_id":"other","state":"CHANGES_REQUESTED"}""")) {
+            answer = bad
+            assertFailsWith<ForgeSubmissionUncertain> {
+                forge.review(repo, 7, ForgeReviewVerdict.requestChanges, "Notes", comments)
+            }
+        }
+        assertEquals("REQUEST_CHANGES", posted?.text("event"))
+        val rows = posted!!.rows("comments")
+        assertEquals(2, rows.size)
+        assertEquals("LEFT", rows.first().text("side"))
+        assertNull(rows.first()["start_line"])
+        assertEquals("leaf", rows.last().text("path"))
+        assertEquals(9, rows.last().int("line"))
+        assertEquals("RIGHT", rows.last().text("start_side"))
+        assertEquals(6, rows.last().int("start_line"))
+    }
+
+    @Test
+    fun outdatedThreadPagesRepliesOrFailsAsAWhole() = runBlocking {
+        val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
+        val first = """{"data":{"repository":{"pullRequest":{"reviewThreads":{
+          "pageInfo":{"hasNextPage":true,"endCursor":"next"},
+          "nodes":[{"id":"t1","path":"leaf","diffSide":"LEFT","line":null,"originalLine":4,
+          "isResolved":true,"isOutdated":true,"comments":{
+            "nodes":[{"id":"a","author":{"login":"fernfox"},"body":"Root"}],
+            "pageInfo":{"hasNextPage":true,"endCursor":"more"}}}]
+        }}}}}"""
+        val replies = """{"data":{"node":{"comments":{"nodes":[{"id":"b","author":null,"body":"Reply"}],
+          "pageInfo":{"hasNextPage":false}}}}}"""
+        val answers = ArrayDeque(listOf(first, replies, first, """{"errors":[{"message":"Denied"}]}"""))
+        val forge = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { _, res ->
+            res.code(200).body(answers.removeFirst().toResponseBody(jsonMediaType)).build()
+        })
+        val page = forge.reviewThreads(repo, 7, "here")
+        assertEquals("next", page.next)
+        val thread = page.items.single()
+        assertTrue(thread.isOutdated && thread.isResolved)
+        assertEquals(4, thread.line)
+        assertEquals("leaf", thread.position.oldPath)
+        assertEquals(4, thread.position.oldLine)
+        assertNull(thread.position.newLine)
+        assertEquals("fernfox", thread.author)
+        assertEquals("Reply", thread.replies.single().body)
+        assertFailsWith<ForgeError> { forge.reviewThreads(repo, 7) }
+        assertTrue(answers.isEmpty())
+        val other = client(gitboy)
+        assertFalse(other.supportsLineComments)
+        assertFailsWith<ForgeError.Unsupported> { other.reply("t1", "Reply") }
+        Unit
+    }
+
+    @Test
+    fun replyAndToggleResolutionByThreadID() = runBlocking {
+        val host = ForgeHost.github
+        val actions = mutableListOf<String>()
+        val forge: Forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { req, res ->
+            val payload = forgeJson.parseToJsonElement(Buffer().apply { req.body!!.writeTo(this) }.readUtf8()).obj()
+            val query = payload.text("query")!!
+            val variables = payload.obj("variables")!!
+            assertEquals("t1", variables.text("id"))
+            val action = listOf("addPullRequestReviewThreadReply", "unresolveReviewThread", "resolveReviewThread")
+                .first { query.contains("$it(") }
+            actions += action
+            val result = if (action == "addPullRequestReviewThreadReply") {
+                assertEquals("Updated", variables.text("body"))
+                """{"comment":{"id":"b"}}"""
+            } else """{"thread":{"id":"t1","isResolved":${action == "resolveReviewThread"}}}"""
+            res.code(200).body("""{"data":{"$action":$result}}""".toResponseBody(jsonMediaType)).build()
+        })
+        forge.reply("t1", "Updated")
+        forge.setReviewThreadResolved("t1", true)
+        forge.setReviewThreadResolved("t1", false)
+        assertEquals(listOf("addPullRequestReviewThreadReply", "resolveReviewThread", "unresolveReviewThread"), actions)
     }
 
     private fun expiring() = ForgeCredential(gitboy, "fixture-access-1", ForgeUser("octo"), listOf("read:user"),

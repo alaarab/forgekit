@@ -360,8 +360,24 @@ extension ForgeAdditionsTests {
         let diff = try await makeGitHub().diff(of: pull(.github))
 
         XCTAssertEqual(diff.text, "diff --git a/a.txt b/a.txt\n+hello\n")
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
         XCTAssertNil(diff.headSHA)
         XCTAssertEqual(StubURLProtocol.requests.last?.url, "https://api.github.com/repos/octo/app/pulls/7")
+        XCTAssertEqual(StubURLProtocol.headers.last?["Accept"], "application/vnd.github.diff")
+    }
+
+    func testGitHubReviewDiffPinsTheDisplayedHead() async throws {
+        StubURLProtocol.stub("repos/octo/app/pulls/7", status: 200,
+                             body: #"{"base":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"head":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}"#)
+        StubURLProtocol.stub("compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", status: 200,
+                             body: "diff --git a/a.txt b/a.txt\n+hello\n")
+
+        let forge: any Forge = makeGitHub()
+        let diff = try await forge.reviewDiff(of: pull(.github))
+
+        XCTAssertEqual(diff.text, "diff --git a/a.txt b/a.txt\n+hello\n")
+        XCTAssertEqual(diff.headSHA, String(repeating: "b", count: 40))
+        XCTAssertEqual(StubURLProtocol.requests.last?.url, "https://api.github.com/repos/octo/app/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         XCTAssertEqual(StubURLProtocol.headers.last?["Accept"], "application/vnd.github.diff")
     }
 }
