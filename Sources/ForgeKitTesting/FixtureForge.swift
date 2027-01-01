@@ -5,8 +5,8 @@ import ForgeKit
 public final class FixtureForge: Forge, @unchecked Sendable {
     /// The default origin for the sample repositories.
     public static let sampleHost = ForgeHost(kind: .gitboy, domain: "git.example.com")
-    /// All features that either real client supports.
-    public static let allCapabilities = ForgeCapabilities.gitboy.union(.github)
+    /// Features supported by the in-memory store.
+    public static let allCapabilities = ForgeCapabilities.gitboy.union(.github).subtracting(.lineComments)
 
     public let host: ForgeHost
     public let capabilities: ForgeCapabilities
@@ -35,7 +35,7 @@ public final class FixtureForge: Forge, @unchecked Sendable {
                 capabilities: ForgeCapabilities = FixtureForge.allCapabilities,
                 data: Data, latency: Duration = .zero) {
         self.host = host
-        self.capabilities = capabilities
+        self.capabilities = capabilities.subtracting(.lineComments)
         self.data = data
         self.latency = latency
     }
