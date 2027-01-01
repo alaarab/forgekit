@@ -31,7 +31,7 @@ class ForgeClient internal constructor(
     private val mapping = ForgeMapping(host)
     @Volatile
     override var capabilities = ForgeCapabilities(
-        deviceFlow = gitboy, accountRunners = gitboy, pauseRunners = gitboy,
+        lineComments = !gitboy, deviceFlow = gitboy, accountRunners = gitboy, pauseRunners = gitboy,
         rerunWholeRun = !gitboy, retryFailed = true, cancelJob = gitboy, playJob = gitboy,
     )
         private set
@@ -227,6 +227,38 @@ class ForgeClient internal constructor(
         val checks = optional(emptyList()) { pullChecks(repo, mapping.headSHA(row), pull.headBranch.takeIf(String::isNotBlank)) }
         currentCoroutineContext().ensureActive()
         return mapping.pullDetail(row, pull, reviews, checks)
+    }
+
+    private val lineReviews = GitHubLineReviews { payload ->
+        request(listOf("graphql"), method = "POST", body = payload).json().obj()
+    }
+
+    override suspend fun reviewThreads(repo: ForgeRepo, number: Int, cursor: String?): ForgePage<ForgeReviewThread> {
+        if (gitboy) return super.reviewThreads(repo, number, cursor)
+        requireHost(repo.host)
+        return lineReviews.threads(repo, number, cursor)
+    }
+
+    override suspend fun review(
+        repo: ForgeRepo, number: Int, verdict: ForgeReviewVerdict, body: String,
+        comments: List<ForgeLineComment>, expectedHeadSHA: String,
+    ) {
+        if (gitboy) return super.review(repo, number, verdict, body, comments, expectedHeadSHA)
+        val path = pullPath(repo, number)
+        val payload = lineReviewPayload(verdict, body, comments, expectedHeadSHA)
+        val sha = request(path).json().obj().obj("head")?.nonEmpty("sha") ?: throw ForgeError.InvalidResponse()
+        if (sha != expectedHeadSHA) throw ForgeError.Conflict("The branch moved. Reload before reviewing.")
+        request(path + "reviews", method = "POST", body = payload)
+    }
+
+    override suspend fun reply(threadID: String, body: String) {
+        if (gitboy) return super.reply(threadID, body)
+        lineReviews.reply(threadID, body)
+    }
+
+    override suspend fun setReviewThreadResolved(threadID: String, resolved: Boolean) {
+        if (gitboy) return super.setReviewThreadResolved(threadID, resolved)
+        lineReviews.setResolved(threadID, resolved)
     }
 
     override suspend fun pullReviews(repo: ForgeRepo, number: Int): List<ForgeReview> {

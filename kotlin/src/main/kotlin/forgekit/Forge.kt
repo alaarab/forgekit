@@ -103,7 +103,7 @@ data class ForgePage<T>(val items: List<T>, val next: String? = null)
 @Serializable
 enum class ForgeStateFilter { open, closed, all }
 
-data class ForgeCapabilities(
+data class ForgeCapabilities @JvmOverloads constructor(
     val deviceFlow: Boolean,
     val accountRunners: Boolean,
     val pauseRunners: Boolean,
@@ -121,6 +121,7 @@ data class ForgeCapabilities(
     val retryFailed: Boolean,
     val cancelJob: Boolean,
     val playJob: Boolean,
+    val lineComments: Boolean = false,
 )
 
 interface Forge {
@@ -157,6 +158,16 @@ interface Forge {
     ): ForgePage<ForgePullRequest>
     suspend fun pullRequest(repo: ForgeRepo, number: Int): ForgePullRequestDetail
     suspend fun pullReviews(repo: ForgeRepo, number: Int): List<ForgeReview>
+    suspend fun reviewThreads(repo: ForgeRepo, number: Int, cursor: String? = null): ForgePage<ForgeReviewThread> =
+        throw ForgeError.Unsupported("This host cannot read review threads.")
+    suspend fun review(
+        repo: ForgeRepo, number: Int, verdict: ForgeReviewVerdict, body: String,
+        comments: List<ForgeLineComment>, expectedHeadSHA: String,
+    ): Unit = throw ForgeError.Unsupported("This host cannot submit line comments.")
+    suspend fun reply(threadID: String, body: String): Unit =
+        throw ForgeError.Unsupported("This host cannot reply to a review thread.")
+    suspend fun setReviewThreadResolved(threadID: String, resolved: Boolean): Unit =
+        throw ForgeError.Unsupported("This host cannot change review thread resolution.")
     suspend fun pullChecks(repo: ForgeRepo, headSHA: String): List<ForgeCheck>
     suspend fun pullDiff(repo: ForgeRepo, number: Int): ForgePullDiff
     suspend fun issues(
