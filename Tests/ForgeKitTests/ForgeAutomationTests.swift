@@ -452,3 +452,82 @@ extension ForgeAutomationTests {
         XCTAssertNil(plain.autoMerge)
     }
 }
+
+extension ForgeAutomationTests {
+    func testLineReviewChecksHeadBeforePostingOneReview() async throws {
+        let forge: any Forge = makeGitHub()
+        XCTAssertTrue(forge.capabilities.contains(.lineComments))
+        let comments = [
+            ForgeLineComment(path: "leaf", side: .left, line: 4, body: "Deleted"),
+            ForgeLineComment(path: "leaf", side: .right, line: 9, startLine: 6, body: "Range"),
+        ]
+        StubURLProtocol.stub("pulls/7", status: 200, body: #"{"head":{"sha":"moved"}}"#)
+        let error = await forgeError {
+            try await forge.review(self.pull(.github), verdict: .comment, body: "Notes",
+                                   comments: comments, expectedHeadSHA: self.headSHA)
+        }
+        guard case .conflict? = error else { return XCTFail("Expected conflict") }
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET"])
+        StubURLProtocol.reset()
+        StubURLProtocol.stub("pulls/7", status: 200, body: #"{"head":{"sha":"\#(headSHA)"}}"#)
+        StubURLProtocol.stub("pulls/7/reviews", status: 201)
+        try await forge.review(pull(.github), verdict: .requestChanges, body: "Notes",
+                               comments: comments, expectedHeadSHA: headSHA)
+        XCTAssertEqual(StubURLProtocol.requests.map(\.method), ["GET", "POST"])
+        let payload = try lastBody()
+        XCTAssertEqual(payload["event"] as? String, "REQUEST_CHANGES")
+        XCTAssertEqual(payload["commit_id"] as? String, headSHA)
+        let rows = try XCTUnwrap(payload["comments"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?["side"] as? String, "LEFT")
+        XCTAssertNil(rows.first?["start_line"])
+        XCTAssertEqual(rows.last?["start_side"] as? String, "RIGHT")
+        XCTAssertEqual(rows.last?["start_line"] as? Int, 6)
+    }
+
+    private var threadPage: String {
+        """
+        {"data":{"repository":{"pullRequest":{"reviewThreads":{
+          "pageInfo":{"hasNextPage":true,"endCursor":"next"},
+          "nodes":[{"id":"t1","path":"leaf","diffSide":"LEFT","line":null,"originalLine":4,
+          "isResolved":true,"isOutdated":true,"comments":{
+            "nodes":[{"id":"a","author":{"login":"fernfox"},"body":"Root"}],
+            "pageInfo":{"hasNextPage":true,"endCursor":"more"}}}]
+        }}}}}
+        """
+    }
+
+    func testOutdatedThreadAndLaterReply() async throws {
+        StubURLProtocol.stub("graphql", status: 200, body: threadPage)
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"node":{"comments":{"nodes":[{"id":"b","author":null,"body":"Reply"}],
+          "pageInfo":{"hasNextPage":false}}}}}
+        """)
+        let page = try await makeGitHub().reviewThreads(on: pull(.github), cursor: "here")
+        XCTAssertEqual(page.next, "next")
+        let thread = try XCTUnwrap(page.items.first)
+        XCTAssertTrue(thread.isOutdated && thread.isResolved)
+        XCTAssertEqual(thread.line, 4)
+        XCTAssertEqual(thread.author, "fernfox")
+        XCTAssertEqual(thread.replies.first?.body, "Reply")
+        XCTAssertEqual((try lastBody()["variables"] as? [String: String])?["after"], "more")
+    }
+
+    func testFailedReplyPageFailsWholeRead() async {
+        StubURLProtocol.stub("graphql", status: 200, body: threadPage)
+        StubURLProtocol.stub("graphql", status: 200, body: #"{"data":{"node":null},"errors":[{"message":"Denied"}]}"#)
+        let error = await forgeError {
+            _ = try await self.makeGitHub().reviewThreads(on: self.pull(.github), cursor: nil)
+        }
+        XCTAssertNotNil(error)
+        XCTAssertEqual(StubURLProtocol.requests.count, 2)
+    }
+
+    func testGitboyHasNoLineComments() async {
+        let forge: any Forge = makeGitboy()
+        XCTAssertFalse(forge.capabilities.contains(.lineComments))
+        let error = await forgeError { try await forge.reply(to: "t1", body: "Reply") }
+        guard case .server(0, _)? = error else { return XCTFail("Expected unsupported") }
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+}

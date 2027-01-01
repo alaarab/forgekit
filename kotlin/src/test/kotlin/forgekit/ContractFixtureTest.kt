@@ -670,6 +670,71 @@ class ContractFixtureTest {
         assertTrue("fixture-" !in expiring().toString())
     }
 
+    @Test
+    fun lineCommentsShareOnePinnedReview() = runBlocking {
+        val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
+        val calls = mutableListOf<String>()
+        var sha = "moved"
+        var posted: JsonObject? = null
+        val forge: Forge = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { req, res ->
+            calls += req.method + " " + req.url.encodedPath
+            req.body?.let { posted = forgeJson.parseToJsonElement(Buffer().apply { it.writeTo(this) }.readUtf8()).obj() }
+            res.code(200).body("""{"head":{"sha":"$sha"}}""".toResponseBody(jsonMediaType)).build()
+        })
+        val comments = listOf(
+            ForgeLineComment("leaf", ForgeDiffSide.left, 4, "Deleted"),
+            ForgeLineComment("leaf", ForgeDiffSide.right, 9, "Range", startLine = 6),
+        )
+        assertTrue(forge.capabilities.lineComments)
+        assertFailsWith<ForgeError.Conflict> {
+            forge.review(repo, 7, ForgeReviewVerdict.comment, "Notes", comments, "read")
+        }
+        assertEquals(listOf("GET /repos/fernfox/grove/pulls/7"), calls)
+        sha = "read"
+        forge.review(repo, 7, ForgeReviewVerdict.requestChanges, "Notes", comments, sha)
+        assertEquals(3, calls.size)
+        assertEquals("POST /repos/fernfox/grove/pulls/7/reviews", calls.last())
+        assertEquals("read", posted?.text("commit_id"))
+        assertEquals("REQUEST_CHANGES", posted?.text("event"))
+        val rows = posted!!.rows("comments")
+        assertEquals(2, rows.size)
+        assertEquals("LEFT", rows.first().text("side"))
+        assertNull(rows.first()["start_line"])
+        assertEquals("RIGHT", rows.last().text("start_side"))
+        assertEquals(6, rows.last().int("start_line"))
+    }
+
+    @Test
+    fun outdatedThreadPagesRepliesOrFailsAsAWhole() = runBlocking {
+        val repo = ForgeRepo(ForgeHost.github, "fernfox", "grove")
+        val first = """{"data":{"repository":{"pullRequest":{"reviewThreads":{
+          "pageInfo":{"hasNextPage":true,"endCursor":"next"},
+          "nodes":[{"id":"t1","path":"leaf","diffSide":"LEFT","line":null,"originalLine":4,
+          "isResolved":true,"isOutdated":true,"comments":{
+            "nodes":[{"id":"a","author":{"login":"fernfox"},"body":"Root"}],
+            "pageInfo":{"hasNextPage":true,"endCursor":"more"}}}]
+        }}}}}"""
+        val replies = """{"data":{"node":{"comments":{"nodes":[{"id":"b","author":null,"body":"Reply"}],
+          "pageInfo":{"hasNextPage":false}}}}}"""
+        val answers = ArrayDeque(listOf(first, replies, first, """{"errors":[{"message":"Denied"}]}"""))
+        val forge = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { _, res ->
+            res.code(200).body(answers.removeFirst().toResponseBody(jsonMediaType)).build()
+        })
+        val page = forge.reviewThreads(repo, 7, "here")
+        assertEquals("next", page.next)
+        val thread = page.items.single()
+        assertTrue(thread.isOutdated && thread.isResolved)
+        assertEquals(4, thread.line)
+        assertEquals("fernfox", thread.author)
+        assertEquals("Reply", thread.replies.single().body)
+        assertFailsWith<ForgeError> { forge.reviewThreads(repo, 7) }
+        assertTrue(answers.isEmpty())
+        val other = client(gitboy)
+        assertFalse(other.capabilities.lineComments)
+        assertFailsWith<ForgeError.Unsupported> { other.reply("t1", "Reply") }
+        Unit
+    }
+
     private fun expiring() = ForgeCredential(gitboy, "fixture-access-1", ForgeUser("octo"), listOf("read:user"),
         "2000-01-01T01:00:00Z", ForgeCredential.Source.deviceFlow, "fixture-grant-1", "2099-04-01T00:00:00Z")
 
