@@ -735,6 +735,30 @@ class ContractFixtureTest {
         Unit
     }
 
+    @Test
+    fun replyAndToggleResolutionByThreadID() = runBlocking {
+        val host = ForgeHost.github
+        val actions = mutableListOf<String>()
+        val forge: Forge = ForgeClient(ForgeCredential(host, fakeToken), http(host) { req, res ->
+            val payload = forgeJson.parseToJsonElement(Buffer().apply { req.body!!.writeTo(this) }.readUtf8()).obj()
+            val query = payload.text("query")!!
+            val variables = payload.obj("variables")!!
+            assertEquals("t1", variables.text("id"))
+            val action = listOf("addPullRequestReviewThreadReply", "unresolveReviewThread", "resolveReviewThread")
+                .first { query.contains("$it(") }
+            actions += action
+            val result = if (action == "addPullRequestReviewThreadReply") {
+                assertEquals("Updated", variables.text("body"))
+                """{"comment":{"id":"b"}}"""
+            } else """{"thread":{"id":"t1","isResolved":${action == "resolveReviewThread"}}}"""
+            res.code(200).body("""{"data":{"$action":$result}}""".toResponseBody(jsonMediaType)).build()
+        })
+        forge.reply("t1", "Updated")
+        forge.setReviewThreadResolved("t1", true)
+        forge.setReviewThreadResolved("t1", false)
+        assertEquals(listOf("addPullRequestReviewThreadReply", "resolveReviewThread", "unresolveReviewThread"), actions)
+    }
+
     private fun expiring() = ForgeCredential(gitboy, "fixture-access-1", ForgeUser("octo"), listOf("read:user"),
         "2000-01-01T01:00:00Z", ForgeCredential.Source.deviceFlow, "fixture-grant-1", "2099-04-01T00:00:00Z")
 

@@ -531,3 +531,25 @@ extension ForgeAutomationTests {
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
     }
 }
+
+extension ForgeAutomationTests {
+    func testReplyAndToggleResolutionByThreadID() async throws {
+        let forge: any Forge = makeGitHub()
+        StubURLProtocol.stub("graphql", status: 200, body: """
+        {"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"b"}}}}
+        """)
+        try await forge.reply(to: "t1", body: "Updated")
+        let payload = try lastBody()
+        XCTAssertEqual(payload["variables"] as? [String: String], ["id": "t1", "body": "Updated"])
+        for resolved in [true, false] {
+            let action = resolved ? "resolveReviewThread" : "unresolveReviewThread"
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("graphql", status: 200, body: """
+            {"data":{"\(action)":{"thread":{"id":"t1","isResolved":\(resolved)}}}}
+            """)
+            try await forge.setReviewThreadResolved("t1", resolved: resolved)
+            let query = try XCTUnwrap(try lastBody()["query"] as? String)
+            XCTAssertTrue(query.contains(action + "("))
+        }
+    }
+}
