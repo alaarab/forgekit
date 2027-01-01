@@ -153,8 +153,7 @@ class ForgeClient internal constructor(
             (!gitboy || (!repo.isArchived && jobs.isNotEmpty() && jobs.all {
                 it.status.isTerminal && it.failureReason != "invalid_configuration" && it.failureReason != "superseded"
             }))
-        val canRetry = if (gitboy) jobs.any { it.status == ForgeRunStatus.failed }
-        else canRerun && (run.status == ForgeRunStatus.failed || jobs.any { it.status == ForgeRunStatus.failed })
+        val canRetry = (gitboy || canRerun) && jobs.any { it.status == ForgeRunStatus.failed }
         return ForgeRunDetail(run, jobs, canRerun, canRetry, !completed)
     }
 

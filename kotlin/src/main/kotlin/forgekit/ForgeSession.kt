@@ -207,8 +207,12 @@ internal class ForgeSession(
 
     private suspend fun exchange(saved: ForgeCredential, marker: ForgeCredential, checkout: Long): ForgeCredential? {
         val grant = saved.refreshToken ?: throw ForgeError.InvalidResponse()
-        val next = try {
-            http.exchange(mapOf("grant_type" to "refresh_token", "refresh_token" to grant), saved.source, checkout)
+        val next: ForgeCredential
+        try {
+            next = http.exchange(mapOf("grant_type" to "refresh_token", "refresh_token" to grant), saved.source, checkout)
+            if (next.refreshToken == grant || next.token == saved.token || next.account() != saved.account()) {
+                throw ForgeError.InvalidResponse()
+            }
         } catch (_: GitboyOAuthError.InvalidGrant) {
             refusedGrants.add(grant)
             return null
@@ -218,10 +222,12 @@ internal class ForgeSession(
             } else {
                 retryAfter = Instant.now().plusSeconds(3)
             }
+            val latest = read()
+            if (latest != marker && latest != saved) {
+                adopt(latest)
+                return null
+            }
             throw failure
-        }
-        if (next.refreshToken == grant || next.token == saved.token || next.account() != saved.account()) {
-            throw ForgeError.InvalidResponse()
         }
         adopt(next)
         try { saveRotation(marker) } catch (_: ForgeSessionError.Storage) { pendingMarker = marker }

@@ -341,6 +341,21 @@ class ContractFixtureTest {
     }
 
     @Test
+    fun githubStartupFailureWithoutJobsOnlyAllowsRerunningAll() = runBlocking {
+        val repo = ForgeRepo(ForgeHost.github, "octo", "app")
+        val client = ForgeClient(ForgeCredential(repo.host, fakeToken), http(repo.host) { request, response ->
+            val body = if (request.url.encodedPath.endsWith("/jobs")) """{"jobs":[]}"""
+            else """{"id":7,"status":"completed","conclusion":"startup_failure"}"""
+            response.code(200).body(body.toResponseBody(jsonMediaType)).build()
+        })
+        val detail = client.run(repo, "7")
+        assertEquals(ForgeRunStatus.failed, detail.run.status)
+        assertTrue(detail.canRerunAll)
+        assertFalse(detail.canRetryFailed)
+        assertFalse(detail.canCancel)
+    }
+
+    @Test
     fun githubRunActionsDistinguishApprovalFromCompletedActionRequired() = runBlocking {
         val repo = ForgeRepo(ForgeHost.github, "octo", "app")
         for (completed in listOf(false, true)) {
@@ -1125,6 +1140,46 @@ class ContractFixtureTest {
         assertTrue(credential.refreshToken == "fixture-grant-2")
         assertEquals(credential, storage.saved)
         assertEquals(1, count.get())
+    }
+
+    @Test
+    fun failedRenewalUsesCompetingSignInForPendingRequest() = runBlocking {
+        assertCompetingSignIn(status = 500, body = "{}")
+    }
+
+    @Test
+    fun unusableRenewalUsesCompetingSignInForPendingRequest() = runBlocking {
+        assertCompetingSignIn(body = "{}")
+    }
+
+    @Test
+    fun reusedRefreshTokenUsesCompetingSignInForPendingRequest() = runBlocking {
+        val body = fixture("gitboy/oauth-refresh").response.body.toString()
+            .replace("fixture-grant-2", "fixture-grant-1")
+        assertCompetingSignIn(body = body)
+    }
+
+    @Test
+    fun malformedRenewalUsesCompetingSignInForPendingRequest() = runBlocking {
+        assertCompetingSignIn(body = "{")
+    }
+
+    private suspend fun assertCompetingSignIn(status: Int = 200, body: String) {
+        val original = valid(45)
+        val storage = SessionStore(original)
+        val newer = valid().copy(token = "second", refreshToken = "next")
+        val token = fixture("gitboy/oauth-refresh")
+        val client = ForgeClient(original, http(gitboy) { request, response ->
+            if (request.url.encodedPath == token.request.path) {
+                storage.saved = newer
+                response.code(status).body(body.toResponseBody(jsonMediaType)).build()
+            } else {
+                assertEquals("Bearer second", request.header("Authorization"))
+                response.code(200).body(fixture("gitboy/user").response.body.toString().toResponseBody(jsonMediaType)).build()
+            }
+        }, storage)
+        client.currentUser()
+        assertEquals(newer, storage.saved)
     }
 
     @Test
