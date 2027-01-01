@@ -35,6 +35,9 @@ The public `ForgeCapabilities.rawValue` uses these bit positions:
 | `.issueTriage` | 22 |
 | `.notifications` | 23 |
 | `.codeBrowsing` | 24 |
+| `.watchAgentSessions` | 25 |
+| `.watchRuns` | 26 |
+| `.lineComments` | 27 |
 
 It was extracted from `PhrenKit/Sources/PhrenKit/Forge/` in phren-apps. See
 [`PHRENKIT_ADAPTER.md`](PHRENKIT_ADAPTER.md) for the phren-apps changes and
@@ -238,6 +241,28 @@ It uses the valid access token and retries saving a new pair on later requests.
 Custom stores shared by multiple writers should implement atomic `replace`.
 Keychain items saved before revisions were added need an ordinary save
 before a conditional replacement or deletion can succeed.
+
+### Line comments in pull request reviews
+
+Check `capabilities.contains(.lineComments)` in Swift or
+`capabilities.lineComments` in Kotlin. GitHub supports this with the built-in
+client. gitboy supports whole reviews and conversation comments only.
+
+Call `reviewThreads` with a nil or null cursor, then pass each page’s `next`
+to get more threads. Each thread includes the root comment and all replies.
+An error loading replies fails the page. Outdated threads use the original
+line numbers when current coordinates are missing.
+
+Pass `comments` to `review` with the verdict, body and `expectedHeadSHA`.
+Each `ForgeLineComment` uses a repository path and a one-based line on the
+left (old, including deletions) or right (new) side. For a range, set
+`startLine` and use `line` for the inclusive end. The start side defaults
+to the end side. ForgeKit checks the current head before posting one review
+with all comments. If the head changes between the check and the POST,
+GitHub’s `commit_id` still pins the review to the commit you read.
+
+Use the thread’s `id` with `reply` or `setReviewThreadResolved`. Pass
+`false` to reopen a resolved thread.
 
 ### gitboy runners, reviews and reruns
 

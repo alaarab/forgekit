@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Swift and Kotlin can page through GitHub review threads, reply, resolve
+  and reopen them, and submit a single head-checked review with line or
+  range comments. The new `lineComments` capability is off on gitboy.
+
 ## 0.4.0
 
 Swift and Kotlin share one version number from here on.
