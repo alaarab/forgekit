@@ -567,6 +567,21 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
     }
 
+    func testFailedRenewalUsesCompetingSignInForPendingRequest() async throws {
+        let original = Self.valid(45)
+        let newer = Self.valid(rotated: true)
+        let store = ForgeInMemoryCredentialStore()
+        let account = ForgeAccountID(original)
+        try store.save(original, for: account)
+        StubURLProtocol.stub("auth/oauth/token", status: 500,
+                             beforeResponse: { try? store.save(newer, for: account) })
+        try Fixture.stub("gitboy/user")
+        let client = GitboyClient(credential: original, store: store, session: StubURLProtocol.session())
+        _ = try await client.currentUser()
+        XCTAssertEqual(StubURLProtocol.headers.last?["Authorization"], "Bearer fixture-access-2")
+        XCTAssertEqual(store.credential(for: account), .found(newer))
+    }
+
     func testSuccessfulRenewalUsesCompetingSignInForPendingRequest() async throws {
         let store = ForgeInMemoryCredentialStore()
         let account = ForgeAccountID(Self.original)

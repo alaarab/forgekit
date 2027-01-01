@@ -252,6 +252,11 @@ actor GitboySession {
             } else {
                 retryAfter = Date().addingTimeInterval(3)
             }
+            let latest = try read()
+            if latest != marker && latest != saved {
+                adopt(latest)
+                return nil
+            }
             throw error
         }
         guard next.refreshToken != grant, next.token != saved.token,

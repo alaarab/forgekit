@@ -202,10 +202,14 @@ final class ForgeCodeTests: XCTestCase {
         XCTAssertFalse(list.hasMore)
     }
 
-    func testPreviewsPinTheReportedDefaultEvenWhenTheServerDefaultChanges() async throws {
+    func testTreeAndPreviewsPinTheReportedDefaultEvenWhenTheServerDefaultChanges() async throws {
         for host in [ForgeHost.testGitboy, .github] {
             StubURLProtocol.reset()
             let (forge, repo) = makeForge(host)
+            let tree = host == .github ? "/contents" : "/tree"
+            StubURLProtocol.stub(tree, status: 200, body: host == .github ? "[]" : #"{"entries":[]}"#)
+            _ = try await forge.tree(in: repo, ref: nil, path: "")
+            XCTAssertEqual(try query(0)["ref"], "main")
             let file = host == .github ? "/contents/doc" : "/media"
             for branch in ["release", "main"] {
                 let suffix = branch == "main" ? "?ref=main" : ""
@@ -219,7 +223,7 @@ final class ForgeCodeTests: XCTestCase {
             let preview = try await forge.file(in: repo, ref: nil, path: "doc", maxBytes: 32)
             let readme = try await forge.readme(in: repo, ref: nil)
             for (index, result) in [preview, try XCTUnwrap(readme)].enumerated() {
-                XCTAssertEqual(try query(index)["ref"], "main")
+                XCTAssertEqual(try query(index + 1)["ref"], "main")
                 XCTAssertEqual(result.ref, "main")
                 XCTAssertEqual(result.text, "main")
             }

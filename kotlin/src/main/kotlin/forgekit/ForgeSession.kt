@@ -218,6 +218,11 @@ internal class ForgeSession(
             } else {
                 retryAfter = Instant.now().plusSeconds(3)
             }
+            val latest = read()
+            if (latest != marker && latest != saved) {
+                adopt(latest)
+                return null
+            }
             throw failure
         }
         if (next.refreshToken == grant || next.token == saved.token || next.account() != saved.account()) {

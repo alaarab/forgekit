@@ -6,7 +6,7 @@ import FoundationNetworking
 extension GitboyClient {
     public func tree(in repo: ForgeRepo, ref: String?, path: String) async throws -> [ForgeTreeEntry] {
         let entries = try await codeJSON(GitboyTree.self, in: repo, route: "tree",
-                                         query: codeQuery(ref: ref, path: path))
+                                         query: codeQuery(ref: ref ?? repo.defaultBranch, path: path))
         return try entries.entries.map { try $0.entry() }
     }
 

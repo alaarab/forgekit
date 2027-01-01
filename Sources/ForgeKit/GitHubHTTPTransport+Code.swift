@@ -9,7 +9,8 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
 
     public func tree(in repo: ForgeRepo, ref: String?, path: String) async throws -> [ForgeTreeEntry] {
         let route = try Self.contentsRoute(in: repo, path: path)
-        let entries = try await get(Self.withQuery(route, [("ref", ref)]), as: [GitHubTreeEntry].self)
+        let revision = ref ?? repo.defaultBranch
+        let entries = try await get(Self.withQuery(route, [("ref", revision)]), as: [GitHubTreeEntry].self)
         return try entries.map { try $0.entry() }
     }
 
