@@ -567,6 +567,24 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(StubURLProtocol.requests.isEmpty)
     }
 
+    func testSuccessfulRenewalUsesCompetingSignInForPendingRequest() async throws {
+        let store = ForgeInMemoryCredentialStore()
+        let account = ForgeAccountID(Self.original)
+        let newer = ForgeCredential(host: .testGitboy, token: "second", user: Self.original.user,
+                                    scopes: Self.original.scopes, expiresAt: nil, source: .pastedToken)
+        try store.save(Self.original, for: account)
+        let data = try Fixture.load("gitboy/oauth-refresh").data
+        StubURLProtocol.stub("auth/oauth/token", status: 200, body: String(decoding: data, as: UTF8.self),
+                             beforeResponse: { try? store.save(newer, for: account) })
+        try Fixture.stub("gitboy/user")
+        let client = Self.client(store: store)
+        _ = try await client.currentUser()
+        XCTAssertEqual(StubURLProtocol.headers.last?["Authorization"], "Bearer second")
+        XCTAssertEqual(store.credential(for: account), .found(newer))
+        let current = try await client.currentCredential()
+        XCTAssertEqual(current, newer)
+    }
+
     func testRemovalDuringRenewalDoesNotResurrectTheAccount() async throws {
         let store = ForgeInMemoryCredentialStore()
         let account = ForgeAccountID(Self.original)

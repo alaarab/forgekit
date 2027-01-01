@@ -15,10 +15,11 @@ extension GitboyClient {
         guard maxBytes > 0, !path.isEmpty else {
             throw ForgeError.validation("A file path and a positive byte limit are required.")
         }
+        let revision = ref ?? repo.defaultBranch
         let response = try await transport.sendBounded(Self.repoPath(repo) + "/media",
-                                                       query: codeQuery(ref: ref, path: path),
+                                                       query: codeQuery(ref: revision, path: path),
                                                        bearer: authorization(), limit: maxBytes)
-        return ForgeFileContent(path: path, ref: ref ?? repo.defaultBranch, size: response.size,
+        return ForgeFileContent(path: path, ref: revision, size: response.size,
                                 data: response.data, isTruncated: response.isTruncated)
     }
 
@@ -26,8 +27,9 @@ extension GitboyClient {
         guard repo.host == host else { throw ForgeError.invalidHost }
         let cap = ForgeFileContent.defaultMaxBytes
         let bearer = try authorization()
+        let revision = ref ?? repo.defaultBranch
         // Only the resource response can establish that the README is missing.
-        let response = try await transport.sendBounded(Self.repoPath(repo) + "/readme", query: codeQuery(ref: ref),
+        let response = try await transport.sendBounded(Self.repoPath(repo) + "/readme", query: codeQuery(ref: revision),
                                                        bearer: bearer, limit: cap * 6 + 32 * 1024, allowMissing: true)
         if response.http.statusCode == 404 { return nil }
         guard !response.isTruncated else { throw ForgeError.invalidResponse }
@@ -43,7 +45,7 @@ extension GitboyClient {
         default:
             throw ForgeError.invalidResponse
         }
-        return ForgeFileContent(path: blob.path, ref: ref ?? repo.defaultBranch, size: blob.size,
+        return ForgeFileContent(path: blob.path, ref: revision, size: blob.size,
                                 data: data, isTruncated: false)
     }
 
@@ -53,7 +55,7 @@ extension GitboyClient {
         let page = try await codeJSON(GitboyBranches.self, in: repo, route: "branches", query: query)
         return ForgePage(items: page.branches.map {
             ForgeBranch(name: $0.name, sha: $0.commitSHA, isDefault: $0.isDefault, isProtected: $0.isProtected)
-        }, next: page.nextCursor)
+        }, next: page.nextCursor?.isEmpty == false ? page.nextCursor : nil)
     }
 
     public func tags(in repo: ForgeRepo, cursor: String?) async throws -> ForgePage<ForgeTag> {

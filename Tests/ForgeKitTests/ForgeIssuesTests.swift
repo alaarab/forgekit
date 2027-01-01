@@ -185,6 +185,16 @@ extension ForgeIssuesTests {
 // MARK: - GitHub
 
 extension ForgeIssuesTests {
+    func testGitHubIssueDetailRejectsPullBeforeLoadingComments() async throws {
+        StubURLProtocol.stub("/issues/42", status: 200, body: #"{"number":42,"state":"open","pull_request":{}}"#)
+        StubURLProtocol.stub("/issues/42/comments", status: 200, body: "[]")
+        do {
+            _ = try await makeGitHub().issue(in: githubRepo(), number: 42)
+            XCTFail("Returned a pull request as an issue")
+        } catch ForgeError.notFound {}
+        XCTAssertEqual(StubURLProtocol.requests.count, 1)
+    }
+
     func testGitHubListDropsPullRequests() async throws {
         try Fixture.stub("github/issues")
 

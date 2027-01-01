@@ -502,10 +502,11 @@ extension GitboyClient {
                          lastNext: inout Int) throws -> Bool {
         guard let decoded = try ForgeLogStreamEvent(event) else { return false }
         switch decoded {
-        case .chunk(_, let next, let text):
+        case .chunk(let offset, let next, let text):
             // After a reconnect an exact replay is harmless; a chunk whose
             // end this client already has is dropped.
             guard next > lastNext else { return false }
+            guard offset == lastNext else { throw ForgeError.invalidResponse }
             lastNext = next
             continuation.yield(.text(text))
             return false

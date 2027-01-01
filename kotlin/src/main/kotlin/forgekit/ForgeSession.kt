@@ -154,9 +154,8 @@ internal class ForgeSession(
             checkedGeneration = revision
             checkedAt = System.nanoTime()
             val pending = pendingMarker
-            if (pending != null && saved.token == pending.token) {
-                replace(pending, current)
-                pendingMarker = null
+            if (saved == pending) {
+                saveRotation(saved)
                 continue
             }
             if (pending != null || saved.token != current.token || saved.refreshToken != current.refreshToken) adopt(saved)
@@ -225,7 +224,19 @@ internal class ForgeSession(
             throw ForgeError.InvalidResponse()
         }
         adopt(next)
-        try { replace(marker, next) } catch (_: ForgeSessionError.Storage) { pendingMarker = marker }
-        return next
+        try { saveRotation(marker) } catch (_: ForgeSessionError.Storage) { pendingMarker = marker }
+        return next.takeIf { current == next }
+    }
+
+    private suspend fun saveRotation(marker: ForgeCredential) {
+        try {
+            store?.replace(marker, current)
+        } catch (_: Exception) {
+            val latest = read()
+            if (latest == marker) throw ForgeSessionError.Storage()
+            // A different sign-in won. Recheck its lifetime in the rotation loop.
+            if (latest != current) adopt(latest)
+        }
+        pendingMarker = null
     }
 }

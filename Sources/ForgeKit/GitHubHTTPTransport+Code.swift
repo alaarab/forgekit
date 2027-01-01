@@ -19,9 +19,9 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
             throw ForgeError.validation("A file path and a positive byte limit are required.")
         }
         let route = try Self.contentsRoute(in: repo, path: path)
-        let endpoint = Self.withQuery(route, [("ref", ref)])
-        let file = try await inlineFile(endpoint, maxBytes: maxBytes, accept: "application/vnd.github.object+json")
         let revision = ref ?? repo.defaultBranch
+        let endpoint = Self.withQuery(route, [("ref", revision)])
+        let file = try await inlineFile(endpoint, maxBytes: maxBytes, accept: "application/vnd.github.object+json")
         if let result = try file?.preview(ref: revision, maxBytes: maxBytes) { return result }
         try checkGeneration(expected)
         return try await rawFile(endpoint, path: file?.path ?? path, ref: revision, maxBytes: maxBytes)
@@ -30,9 +30,9 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
     public func readme(in repo: ForgeRepo, ref: String?) async throws -> ForgeFileContent? {
         let expected = generation
         let route = try Self.repoPath(repo) + "/readme"
-        let endpoint = Self.withQuery(route, [("ref", ref)])
-        let maxBytes = ForgeFileContent.defaultMaxBytes
         let revision = ref ?? repo.defaultBranch
+        let endpoint = Self.withQuery(route, [("ref", revision)])
+        let maxBytes = ForgeFileContent.defaultMaxBytes
         do {
             guard let file = try await inlineFile(endpoint, maxBytes: maxBytes, accept: Self.jsonMediaType) else {
                 throw ForgeError.invalidResponse
@@ -40,7 +40,7 @@ extension GitHubHTTPTransport: GitHubCodeTransport {
             if let result = try file.preview(ref: revision, maxBytes: maxBytes) { return result }
             let contents = try Self.contentsRoute(in: repo, path: file.path)
             try checkGeneration(expected)
-            return try await rawFile(Self.withQuery(contents, [("ref", ref)]), path: file.path,
+            return try await rawFile(Self.withQuery(contents, [("ref", revision)]), path: file.path,
                                      ref: revision, maxBytes: maxBytes)
         } catch ForgeError.notFound {
             return nil

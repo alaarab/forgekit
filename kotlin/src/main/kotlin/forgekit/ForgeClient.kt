@@ -147,13 +147,15 @@ class ForgeClient internal constructor(
         val rows = if (gitboy) row.rows("jobs")
         else githubCollection(path + "jobs", "jobs", mapOf("filter" to "latest"))
         val jobs = mapping.jobs(rows, run, row.strings("stages"))
-        val canRerun = capabilities.rerunWholeRun && run.status.isTerminal &&
+        // GitHub displays both approval waits and completed action_required runs as waiting.
+        val completed = if (gitboy) run.status.isTerminal else row.text("status").equals("completed", ignoreCase = true)
+        val canRerun = capabilities.rerunWholeRun && completed &&
             (!gitboy || (!repo.isArchived && jobs.isNotEmpty() && jobs.all {
                 it.status.isTerminal && it.failureReason != "invalid_configuration" && it.failureReason != "superseded"
             }))
         val canRetry = if (gitboy) jobs.any { it.status == ForgeRunStatus.failed }
         else canRerun && (run.status == ForgeRunStatus.failed || jobs.any { it.status == ForgeRunStatus.failed })
-        return ForgeRunDetail(run, jobs, canRerun, canRetry, !run.status.isTerminal)
+        return ForgeRunDetail(run, jobs, canRerun, canRetry, !completed)
     }
 
     override suspend fun perform(action: ForgeRunAction, run: ForgeRun) {
