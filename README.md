@@ -54,7 +54,7 @@ ForgeKit supports iOS 16 and macOS 13. Pin the released library in your
 package dependencies.
 
 ```swift
-.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.4.0")
+.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.5.0")
 ```
 
 Add this product to your target dependencies.
