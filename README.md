@@ -54,7 +54,7 @@ ForgeKit supports iOS 16 and macOS 13. Pin the released library in your
 package dependencies.
 
 ```swift
-.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.4.0")
+.package(url: "https://github.com/alaarab/forgekit.git", exact: "0.5.0")
 ```
 
 Add this product to your target dependencies.
@@ -371,6 +371,14 @@ For additional GitHub requests, extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
 redirect and throttling rules exist once.
 
+## Files in a GitLab project
+
+`GitLabFiles` reads and writes single files in one branch, for apps that keep
+their data in a repository. Every write names the version it replaces and
+throws `GitLabError.conflict` when the file has changed. `GitLabSignIn` signs
+in to gitlab.com or an instance of your own with PKCE and no secret. ForgeKit
+does not store GitLab grants; save both tokens after every renewal.
+
 ## Issue triage
 
 Use `.issueTriage` to show issue editing controls. On GitHub, a custom
@@ -424,11 +432,16 @@ Use `ForgeMarkdownView(markdown:)` for descriptions and comments, and
 surrounding SwiftUI `openURL` action.
 
 Use `ForgeLiveLogView(forge:job:)` to consume `Forge.liveLog(of:)`.
-The view follows incoming output while you're at the bottom and offers a
-jump back when you scroll up. It retains up to 512 KiB by default and drops
-older output in batches. Pass `maxBytes` to set a different limit.
-Both log views show ANSI styles and support
-collapsible groups.
+The view follows incoming output until you scroll up and offers a jump
+back. It retains up to 512 KiB by default and drops older output in batches.
+Pass `maxBytes` to set a different limit. Both log views show ANSI styles,
+fold sections, step through error lines and search.
+
+To place your own status line and menu items around a log, give a
+`ForgeLogModel` its text and show it in a `ForgeLogReader`. For one file's
+changes use `ForgeDiffReader(document:)` with a `ForgeDiffDocument(patch:)`;
+it can show both sides, step between changes and draw your notes under a line.
+`forgeLogTheme(_:)` and `forgeDiffTheme(_:)` take SwiftUI colors directly.
 
 The two macOS apps in `Examples/ForgeUIDemo` show the same diff and log with
 different code fonts, diff colors, and terminal palettes. Run either from

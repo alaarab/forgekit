@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 ### Added
 
@@ -9,6 +9,24 @@
   diff. These writes report `ForgeSubmissionUncertain` if confirmation is
   lost. Check Swift’s `.lineComments` or Kotlin’s `forge.supportsLineComments`
   before use. Both are off on gitboy.
+- Kotlin reads and writes files in a GitHub repository (`GitFiles`,
+  `GitHubClient`), signs in with GitHub's device flow (`GitHubDeviceFlow`)
+  and lists a GitHub App's installations.
+- `forgekit-core`, the Kotlin library without Android. `forgekit` contains it
+  and adds the Keystore credential store. Package and class names stay.
+- Swift and Kotlin read and write files in a GitLab project (`GitLabFiles`)
+  and sign in to any GitLab instance with PKCE (`GitLabSignIn`).
+- `ForgeUI` adds `ForgeLogReader`: sections that fold, error lines to step
+  through, search, ranges to copy, and a failed job opens on its failing
+  section. `ForgeDiffReader` shows one file inline or side by side, marks the
+  changed words, steps between changes and takes an app's notes.
+  `ForgeLogTheme` and `ForgeDiffTheme` take an app's own colors.
+
+### Changed
+
+- `ForgeLogView` and `ForgeLiveLogView` draw with `ForgeLogReader`, which adds
+  an actions menu to the toolbar. `ForgeDiffView` draws the same rows as
+  `ForgeDiffReader`, and also takes plain text.
 
 ## 0.4.0
 

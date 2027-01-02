@@ -1,3 +1,5 @@
+@file:OptIn(ForgeKitInternal::class)
+
 package forgekit
 
 import java.io.IOException

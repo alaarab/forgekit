@@ -31,7 +31,7 @@ internal class ForgeSession(
     private var flight: Deferred<ForgeCredential>? = null
     private var checkedAt: Long? = null
     private var checkedGeneration = 0L
-    private val generation get() = (store as? AndroidKeystoreCredentialStore)?.generation ?: 0L
+    private val generation get() = store?.generation ?: 0L
     private val owner = UUID.randomUUID().toString()
     private var pendingMarker: ForgeCredential? = null
     private var retryAfter: Instant? = null

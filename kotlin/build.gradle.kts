@@ -8,12 +8,13 @@ buildscript {
 
 plugins {
     id("com.android.library") version "9.4.1"
+    kotlin("jvm") version "2.4.20" apply false
     kotlin("plugin.serialization") version "2.4.20"
     `maven-publish`
 }
 
 group = "dev.gitboy"
-version = "0.4.0"
+version = "0.5.0"
 
 android {
     namespace = "forgekit"
@@ -30,19 +31,17 @@ android {
         }
     }
 
-    testOptions.unitTests.all {
-        it.systemProperty("forgekit.fixtures", rootProject.file("../Fixtures").absolutePath)
-    }
 }
 
 dependencies {
-    implementation("com.squareup.okhttp3:okhttp:5.5.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    api(project(":core"))
     testImplementation(kotlin("test-junit", "2.4.20"))
 }
 
 publishing {
+    repositories {
+        providers.gradleProperty("releaseDirectory").orNull?.let { maven(uri(it)) { name = "Release" } }
+    }
     publications {
         register<MavenPublication>("release") {
             afterEvaluate { from(components["release"]) }
