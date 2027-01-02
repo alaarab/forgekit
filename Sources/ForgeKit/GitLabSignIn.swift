@@ -4,10 +4,14 @@ import FoundationNetworking
 #endif
 
 /// A GitLab access token with the one-use token that renews it.
-public struct GitLabGrant: Equatable, Sendable {
+public struct GitLabGrant: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let accessToken: String
     public let refreshToken: String
     public let expiresAt: Date
+
+    /// Without the tokens, so a log line cannot hold them.
+    public var description: String { "GitLabGrant(expires \(expiresAt))" }
+    public var debugDescription: String { description }
 }
 
 /// Signs in to a GitLab instance in the browser, with PKCE and no secret.
@@ -57,7 +61,8 @@ public struct GitLabSignIn: Sendable {
         ])
     }
 
-    /// Both tokens change; save the result before using it.
+    /// Both tokens change; save the result before using it. Only `.authorizationRejected`
+    /// means the sign-in is over; every other failure can pass.
     public static func refresh(_ refreshToken: String, instance: URL, clientID: String, redirectURI: String,
                                session: URLSession) async throws -> GitLabGrant {
         try await exchange(instance: GitLabHTTP.instance(instance), session: session, fields: [
@@ -79,7 +84,16 @@ public struct GitLabSignIn: Sendable {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(fields.map { $0.0 + "=" + GitLabHTTP.escape($0.1) }.joined(separator: "&").utf8)
         let (data, http) = try await GitLabHTTP.send(request, session: session)
-        guard (200..<300).contains(http.statusCode) else { throw GitLabError.authorizationRejected }
+        guard (200..<300).contains(http.statusCode) else {
+            let error = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            switch http.statusCode {
+            case 401: throw GitLabError.authorizationRejected
+            case 400 where error == "invalid_grant": throw GitLabError.authorizationRejected
+            case 429:
+                throw GitLabError.rateLimited(retryAfter: http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init))
+            default: throw GitLabError.server(status: http.statusCode, message: nil)
+            }
+        }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { throw GitLabError.invalidResponse }
         return GitLabGrant(accessToken: reply.access_token, refreshToken: reply.refresh_token,
                            expiresAt: Date().addingTimeInterval(reply.expires_in))

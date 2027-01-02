@@ -1,6 +1,7 @@
 package forgekit
 
 import java.io.IOException
+import java.time.DateTimeException
 import java.time.Instant
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,9 @@ class GitLabFiles(
     private val base = gitLabInstance(instance).newBuilder().addPathSegments("api/v4").build()
 
     private class Reply(val status: Int, val bytes: ByteArray, val headers: Headers) {
-        fun json() = gitHubJson.parseToJsonElement(bytes.decodeToString())
+        private fun json() = gitHubJson.parseToJsonElement(bytes.decodeToString())
+        fun body(): JsonObject = readable { json().jsonObject }
+        fun list(): List<JsonObject> = readable { json().jsonArray.map { it.jsonObject } }
     }
 
     private data class Revision(val blob: String, val commit: String)
@@ -87,11 +90,11 @@ class GitLabFiles(
     private fun check(reply: Reply) {
         if (reply.status in 200..299) return
         if (reply.status == 429) throw GitHubError.RateLimited(null, reply.headers["Retry-After"]?.toDoubleOrNull())
-        val message = runCatching { reply.json().jsonObject.plain("message") }.getOrNull()
+        val message = runCatching { reply.body().plain("message") }.getOrNull()
         throw IOException("GitLab returned HTTP ${reply.status}${message?.let { ": $it" } ?: ""}.")
     }
 
-    private suspend fun get(url: HttpUrl): JsonObject = request(url).also(::check).json().jsonObject
+    private suspend fun get(url: HttpUrl): JsonObject = request(url).also(::check).body()
 
     private suspend fun pages(url: HttpUrl): List<JsonObject> {
         val all = mutableListOf<JsonObject>()
@@ -99,8 +102,8 @@ class GitLabFiles(
         while (true) {
             val reply = request(url.newBuilder().addQueryParameter("per_page", "100").addQueryParameter("page", "$page").build())
             check(reply)
-            val batch = reply.json().jsonArray
-            batch.mapTo(all) { it.jsonObject }
+            val batch = reply.list()
+            all += batch
             // GitLab.com can leave the paging headers out; a full page then means there may be another.
             val next = reply.headers["X-Next-Page"]
             if (batch.isEmpty() || next == "" || (next == null && batch.size < 100)) return all
@@ -138,7 +141,7 @@ class GitLabFiles(
     override suspend fun commits(owner: String, repo: String, branch: String, since: Instant?): List<GitRemoteCommit> {
         val query = listOf("ref_name" to branch) + listOfNotNull(since?.let { "since" to it.toString() })
         return pages(repository(owner, repo).at("commits", query = query))
-            .map { GitRemoteCommit(it.field("id"), Instant.parse(it.field("committed_date"))) }
+            .map { GitRemoteCommit(it.field("id"), readable { Instant.parse(it.field("committed_date")) }) }
             .filter { since == null || it.date >= since }
     }
 
@@ -154,9 +157,9 @@ class GitLabFiles(
         val reply = request(repository(owner, repo).at("files", path, query = listOf("ref" to ref)))
         if (reply.status == 404) return null
         check(reply)
-        val file = reply.json().jsonObject
+        val file = reply.body()
         if (file.field("encoding") != "base64") throw GitHubError.InvalidResponse
-        return GitRemoteFile(Base64.getMimeDecoder().decode(file.field("content")), file.field("blob_id"))
+        return GitRemoteFile(readable { Base64.getMimeDecoder().decode(file.field("content")) }, file.field("blob_id"))
     }
 
     override suspend fun putFile(owner: String, repo: String, path: String, branch: String, content: ByteArray,
@@ -218,6 +221,20 @@ internal fun gitLabInstance(url: HttpUrl): HttpUrl {
     }
     val path = url.encodedPath.trimEnd('/')
     return url.newBuilder().encodedPath(path.ifEmpty { "/" }).build()
+}
+
+/**
+ * Reads an answer that may be anything, such as a login page in between. The parser's own error is dropped:
+ * it is no [IOException], and its text can quote the answer, which may hold a token.
+ */
+internal inline fun <T> readable(read: () -> T): T = try {
+    read()
+} catch (_: IllegalArgumentException) {
+    throw GitHubError.InvalidResponse
+} catch (_: DateTimeException) {
+    throw GitHubError.InvalidResponse
+} catch (_: ArithmeticException) {
+    throw GitHubError.InvalidResponse
 }
 
 /** Any plain value as text: GitLab sends `expires_in` as a number and `archived` as a boolean. */

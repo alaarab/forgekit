@@ -112,4 +112,7 @@ data class DeviceCodeResponse(
     @SerialName("verification_uri") val verificationUri: String,
     @SerialName("expires_in") val expiresIn: Int,
     val interval: Int,
-)
+) {
+    /** Without the codes: whoever has the device code gets the sign-in. */
+    override fun toString() = "DeviceCodeResponse($verificationUri)"
+}

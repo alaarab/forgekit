@@ -18,6 +18,9 @@ import okhttp3.Request
 /** A GitLab access token with the one-use token that renews it. */
 class GitLabGrant(val accessToken: String, val refreshToken: String, val expiresAt: Instant)
 
+/** GitLab refused the code or the saved renewal token: only a new sign-in helps. Every other failure can pass. */
+class GitLabSignInRejected : IOException("GitLab rejected the authorization. Check the application settings or sign in again.")
+
 /**
  * Signs in to a GitLab instance in the browser, with PKCE and no secret. Open [authorizationURL], then give
  * the address GitLab returns to as [redirectURI] to [authorize]. One instance is one sign-in attempt.
@@ -63,11 +66,11 @@ class GitLabSignIn(
     }
 
     suspend fun authorize(callback: String): GitLabGrant {
-        val code = code(callback) ?: throw IOException("GitLab did not return a valid authorization.")
+        val code = code(callback) ?: throw GitLabSignInRejected()
         return exchange("authorization_code", "code" to code, "code_verifier" to verifier)
     }
 
-    /** Both tokens change; save the result before using it. */
+    /** Both tokens change; save the result before using it. Only [GitLabSignInRejected] means the sign-in is over. */
     suspend fun refresh(refreshToken: String): GitLabGrant = exchange("refresh_token", "refresh_token" to refreshToken)
 
     private suspend fun exchange(type: String, vararg fields: Pair<String, String>): GitLabGrant {
@@ -76,12 +79,20 @@ class GitLabSignIn(
         fields.forEach { (name, value) -> form.add(name, value) }
         val request = Request.Builder().url(base.newBuilder().addPathSegment("token").build())
             .header("Accept", "application/json").post(form.build()).build()
-        val body = withContext(Dispatchers.IO) {
-            http.newCall(request).execute().use { if (it.isSuccessful) it.body.string() else null }
-        } ?: throw IOException("GitLab rejected the authorization. Check the application settings or sign in again.")
-        val token = gitHubJson.parseToJsonElement(body).jsonObject
-        return GitLabGrant(token.field("access_token"), token.field("refresh_token"),
-            Instant.now().plusSeconds(token.field("expires_in").toLong()))
+        val (response, body) = withContext(Dispatchers.IO) { http.newCall(request).execute().use { it to it.body.string() } }
+        if (!response.isSuccessful) {
+            val error = runCatching { gitHubJson.parseToJsonElement(body).jsonObject.plain("error") }.getOrNull()
+            throw when {
+                response.code == 401 || (response.code == 400 && error == "invalid_grant") -> GitLabSignInRejected()
+                response.code == 429 -> GitHubError.RateLimited(null, response.header("Retry-After")?.toDoubleOrNull())
+                else -> IOException("GitLab returned HTTP ${response.code}.")
+            }
+        }
+        return readable {
+            val token = gitHubJson.parseToJsonElement(body).jsonObject
+            GitLabGrant(token.field("access_token"), token.field("refresh_token"),
+                Instant.now().plusSeconds(token.field("expires_in").toLong()))
+        }
     }
 
     private companion object {

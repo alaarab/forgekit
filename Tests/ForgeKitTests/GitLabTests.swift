@@ -137,4 +137,28 @@ final class GitLabTests: XCTestCase {
         XCTAssertTrue(StubURLProtocol.bodies[0].contains("code_verifier="))
         XCTAssertFalse(StubURLProtocol.bodies[0].contains("client_secret"))
     }
+
+    func testOnlyARefusedRenewalEndsTheSignIn() async throws {
+        let instance = try XCTUnwrap(URL(string: "https://gitlab.example.org"))
+        let cases: [(Int, String, [String: String], GitLabError)] = [
+            (400, #"{"error":"invalid_grant"}"#, [:], .authorizationRejected),
+            (401, "", [:], .authorizationRejected),
+            (400, #"{"error":"invalid_request"}"#, [:], .server(status: 400, message: nil)),
+            (429, "", ["Retry-After": "30"], .rateLimited(retryAfter: 30)),
+            (503, "<html>", [:], .server(status: 503, message: nil))
+        ]
+        for (status, body, headers, expected) in cases {
+            StubURLProtocol.reset()
+            StubURLProtocol.stub("/oauth/token", status: status, headers: headers, body: body)
+            await assertThrows(expected) {
+                _ = try await GitLabSignIn.refresh("old", instance: instance, clientID: "client",
+                                                   redirectURI: "app://gitlab/callback", session: StubURLProtocol.session())
+            }
+        }
+    }
+
+    func testAGrantInTextHoldsNoToken() {
+        let grant = GitLabGrant(accessToken: "secret-a", refreshToken: "secret-r", expiresAt: Date())
+        for text in ["\(grant)", String(reflecting: grant), "\([grant])"] { XCTAssertFalse(text.contains("secret"), text) }
+    }
 }

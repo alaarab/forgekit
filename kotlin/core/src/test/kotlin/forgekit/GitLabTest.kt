@@ -141,4 +141,43 @@ class GitLabTest {
         assertEquals("a2" to "r2", renewed.accessToken to renewed.refreshToken)
         assertTrue("refresh_token=r" in server.takeRequest().body.readUtf8())
     }
+
+    private fun failure(block: suspend () -> Unit) = runCatching { runBlocking { block() } }.exceptionOrNull()
+
+    @Test fun onlyARefusedRenewalEndsTheSignIn() = server { server ->
+        val signIn = GitLabSignIn("https://gitlab.example.org".toHttpUrl(), "client", "app://gitlab/callback", http = server.http())
+        for (refused in listOf(reply("""{"error":"invalid_grant"}""", 400), reply("", 401))) {
+            server.enqueue(refused)
+            assertIs<GitLabSignInRejected>(failure { signIn.refresh("old") })
+        }
+        server.enqueue(reply("", 429, "Retry-After" to "30"))
+        assertEquals(30.0, assertIs<GitHubError.RateLimited>(failure { signIn.refresh("old") }).retryAfter)
+        for (passing in listOf(reply("""{"error":"invalid_request"}""", 400), reply("<html>", 503))) {
+            server.enqueue(passing)
+            val error = assertIs<java.io.IOException>(failure { signIn.refresh("old") })
+            assertFalse(error is GitLabSignInRejected)
+        }
+    }
+
+    @Test fun anUnreadableAnswerIsInvalidAndQuotesNothing() = server { server ->
+        val signIn = GitLabSignIn("https://gitlab.example.org".toHttpUrl(), "client", "app://gitlab/callback", http = server.http())
+        for (body in listOf("<html>secret</html>", "[]", """{"access_token":"secret","refresh_token":"secret","expires_in":"soon"}""",
+            """{"access_token":"secret","refresh_token":"secret","expires_in":9223372036854775807}""")) {
+            server.enqueue(reply(body))
+            val error = assertIs<GitHubError.InvalidResponse>(failure { signIn.refresh("old") }, body)
+            assertNull(error.cause)
+        }
+        val files = server.files()
+        val reads = listOf<Pair<String, suspend () -> Unit>>(
+            "<html>" to { files.repository("42") },
+            "{}" to { files.tree("group", "notes", "tip") },
+            "[1]" to { files.tree("group", "notes", "tip") },
+            """[{"id":"1","committed_date":"yesterday"}]""" to { files.commits("group", "notes", "main", null) },
+            """{"blob_id":"$blob","encoding":"base64","content":"a"}""" to { files.readFile("group", "notes", "a.md", "main") },
+        )
+        for ((body, read) in reads) {
+            server.enqueue(reply(body))
+            assertIs<GitHubError.InvalidResponse>(failure(read), body)
+        }
+    }
 }

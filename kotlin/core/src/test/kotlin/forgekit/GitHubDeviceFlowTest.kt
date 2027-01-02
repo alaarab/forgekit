@@ -4,6 +4,7 @@ import java.time.Instant
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -140,5 +141,46 @@ class GitHubDeviceFlowTest {
             assertEquals(6, requests.size)
             kotlin.test.assertTrue(requests.all { it.method == "POST" && it.requestUrl!!.encodedPath.startsWith("/login/") })
         }
+    }
+
+    @Test fun aRenewalIsNeverSentTwice() = runTest {
+        MockWebServer().use { server ->
+            val auth = GitHubDeviceFlow("public-client-123", base = server.url("/").toString(), now = { now })
+            val granted = """{"access_token":"second","refresh_token":"second-refresh","expires_in":28800}"""
+            server.enqueue(MockResponse().setBody(granted))
+            auth.refreshToken("first")
+            // The kept connection dies after the request was sent: GitHub may have spent the token already.
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(MockResponse().setBody(granted))
+            assertFailsWith<java.io.IOException> { auth.refreshToken("second") }
+            assertEquals(2, server.requestCount)
+        }
+        MockWebServer().use { server ->
+            val auth = GitHubDeviceFlow("public-client-123", base = server.url("/").toString(), now = { now })
+            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", server.url("/elsewhere")))
+            server.enqueue(MockResponse().setBody("{}"))
+            assertFailsWith<GitHubError.InvalidResponse> { auth.refreshToken("first") }
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun anUnreadableDeviceCodeIsAnInvalidResponse() = runTest {
+        MockWebServer().use { server ->
+            val auth = GitHubDeviceFlow("public-client-123", base = server.url("/").toString(), now = { now })
+            for (body in listOf("<html>", "[]", "{}", """{"device_code":["secret"]}""")) {
+                server.enqueue(MockResponse().setBody(body))
+                assertFailsWith<GitHubError.InvalidResponse>(body) { auth.requestCode() }
+            }
+        }
+    }
+
+    @Test fun textHoldsNoTokenOrCode() = runTest {
+        val grant = GitHubDeviceFlow.Grant("secret-a", "secret-r", now)
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(deviceCodeBody))
+            val code = GitHubDeviceFlow("public-client-123", base = server.url("/").toString(), now = { now }).requestCode()
+            kotlin.test.assertFalse("ABCD-EFGH" in "$code" || "device_code" in "$code" || "deviceCode" in "$code", "$code")
+        }
+        kotlin.test.assertFalse("secret" in "$grant ${GitHubDeviceFlow.PollState.Authorized(grant)}")
     }
 }

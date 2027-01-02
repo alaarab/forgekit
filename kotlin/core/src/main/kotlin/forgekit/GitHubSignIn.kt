@@ -36,12 +36,15 @@ enum class GitHubTokenKind {
 class GitHubDeviceFlow(
     private val clientID: String,
     val kind: GitHubTokenKind = GitHubTokenKind.OAUTH,
-    private val http: OkHttpClient = gitHubHttp,
+    http: OkHttpClient = gitHubHttp,
     private val base: String = "https://github.com/",
     private val now: () -> Instant = Instant::now,
     /** Asked for by an OAuth App. A GitHub App takes none: its installation bounds the token. */
     private val scope: String = "repo",
 ) {
+    // A renewal spends its token, so it is never silently sent twice.
+    private val http = http.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+
     sealed interface PollState {
         data class Authorized(val grant: Grant) : PollState
         data object Pending : PollState
@@ -56,7 +59,10 @@ class GitHubDeviceFlow(
         val refreshToken: String? = null,
         val expiresAt: Instant? = null,
         val kind: GitHubTokenKind = GitHubTokenKind.OAUTH,
-    )
+    ) {
+        /** Without the tokens, so a log line cannot hold them. */
+        override fun toString() = "Grant($kind)"
+    }
 
     sealed class RefreshError(message: String) : IOException(message) {
         data object Invalid : RefreshError("GitHub rejected the saved refresh token.")
@@ -88,7 +94,7 @@ class GitHubDeviceFlow(
             if (kind != GitHubTokenKind.GITHUB_APP) put("scope", scope)
         }
         val json = post("login/device/code", params)
-        return gitHubJson.decodeFromJsonElement(DeviceCodeResponse.serializer(), json)
+        return readable { gitHubJson.decodeFromJsonElement(DeviceCodeResponse.serializer(), json) }
     }
 
     private fun grant(json: JsonObject): Grant? {
