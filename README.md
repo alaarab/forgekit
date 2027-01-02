@@ -424,11 +424,16 @@ Use `ForgeMarkdownView(markdown:)` for descriptions and comments, and
 surrounding SwiftUI `openURL` action.
 
 Use `ForgeLiveLogView(forge:job:)` to consume `Forge.liveLog(of:)`.
-The view follows incoming output while you're at the bottom and offers a
-jump back when you scroll up. It retains up to 512 KiB by default and drops
-older output in batches. Pass `maxBytes` to set a different limit.
-Both log views show ANSI styles and support
-collapsible groups.
+The view follows incoming output until you scroll up and offers a jump
+back. It retains up to 512 KiB by default and drops older output in batches.
+Pass `maxBytes` to set a different limit. Both log views show ANSI styles,
+fold sections, step through error lines and search.
+
+To place your own status line and menu items around a log, give a
+`ForgeLogModel` its text and show it in a `ForgeLogReader`. For one file's
+changes use `ForgeDiffReader(document:)` with a `ForgeDiffDocument(patch:)`;
+it can show both sides, step between changes and draw your notes under a line.
+`forgeLogTheme(_:)` and `forgeDiffTheme(_:)` take SwiftUI colors directly.
 
 The two macOS apps in `Examples/ForgeUIDemo` show the same diff and log with
 different code fonts, diff colors, and terminal palettes. Run either from

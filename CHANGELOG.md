@@ -14,6 +14,17 @@
   and lists a GitHub App's installations.
 - `forgekit-core`, the Kotlin library without Android. `forgekit` contains it
   and adds the Keystore credential store. Package and class names stay.
+- `ForgeUI` adds `ForgeLogReader`: sections that fold, error lines to step
+  through, search, ranges to copy, and a failed job opens on its failing
+  section. `ForgeDiffReader` shows one file inline or side by side, marks the
+  changed words, steps between changes and takes an app's notes.
+  `ForgeLogTheme` and `ForgeDiffTheme` take an app's own colors.
+
+### Changed
+
+- `ForgeLogView` and `ForgeLiveLogView` draw with `ForgeLogReader`, which adds
+  an actions menu to the toolbar. `ForgeDiffView` draws the same rows as
+  `ForgeDiffReader`, and also takes plain text.
 
 ## 0.4.0
 

@@ -49,8 +49,15 @@ struct ForgeCodeLine: View {
 
     private var highlighted: AttributedString {
         if text.isEmpty { return AttributedString(" ") }
+        return ForgeSyntaxHighlighter.attributed(text, language: language, theme: theme, scheme: scheme)
+    }
+}
+
+extension ForgeSyntaxHighlighter {
+    static func attributed(_ line: String, language: Language, theme: ForgeUITheme,
+                           scheme: ColorScheme) -> AttributedString {
         var output = AttributedString()
-        for token in ForgeSyntaxHighlighter.highlight(text, language: language) {
+        for token in highlight(line, language: language) {
             var span = AttributedString(token.text)
             span.foregroundColor = (theme.tokenColors[token.kind] ?? theme.text).resolve(scheme)
             output.append(span)
