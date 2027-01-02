@@ -1,0 +1,110 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "dev.gitboy",
+    "module": "forgekit",
+    "version": "0.5.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.8.2"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "dev.gitboy",
+          "module": "forgekit-core",
+          "version": {
+            "requires": "0.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.20"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "forgekit-0.5.0.aar",
+          "url": "forgekit-0.5.0.aar",
+          "size": 22161,
+          "sha512": "ceb92b1bcbaf13fb64cbacfd604ff5d6c39c4ca8175d775ca42ba269b7a31ff384fc111bea87e8a37d5817a1cec29204f0dd304a5ddd227feac345ac76148e52",
+          "sha256": "c949ba5109669a0927c8cc538f98b405fc46beb958ab262adb7bf3a59c22eea2",
+          "sha1": "91fa5274d1f970f7d3a5e788791b6e7b171a6120",
+          "md5": "ce1f00ce67400f020c69b203dc224686"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "dev.gitboy",
+          "module": "forgekit-core",
+          "version": {
+            "requires": "0.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.20"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "forgekit-0.5.0.aar",
+          "url": "forgekit-0.5.0.aar",
+          "size": 22161,
+          "sha512": "ceb92b1bcbaf13fb64cbacfd604ff5d6c39c4ca8175d775ca42ba269b7a31ff384fc111bea87e8a37d5817a1cec29204f0dd304a5ddd227feac345ac76148e52",
+          "sha256": "c949ba5109669a0927c8cc538f98b405fc46beb958ab262adb7bf3a59c22eea2",
+          "sha1": "91fa5274d1f970f7d3a5e788791b6e7b171a6120",
+          "md5": "ce1f00ce67400f020c69b203dc224686"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "forgekit-0.5.0-sources.jar",
+          "url": "forgekit-0.5.0-sources.jar",
+          "size": 3419,
+          "sha512": "6c545d128fc77ec2f52fe9c0100e98d492db94f3110c96fa066ef8ff0d1718b0e6244ae316539606acdce7c74ef20ba6c8252c3f71c99288a2c198b8a79fb45d",
+          "sha256": "e97117b968d9baa275c38f1a526bbec9d2e391d282a17cfea53142cd32eb704f",
+          "sha1": "158d4789089b370a2f4ea681d19d2c14da0c839b",
+          "md5": "932b7a0bc2baaf4aca0d49200458a0f5"
+        }
+      ]
+    }
+  ]
+}

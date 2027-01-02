@@ -1,0 +1,144 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "dev.gitboy",
+    "module": "forgekit-core",
+    "version": "0.5.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.8.2"
+    }
+  },
+  "variants": [
+    {
+      "name": "apiElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "5.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.20"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "forgekit-core-0.5.0.jar",
+          "url": "forgekit-core-0.5.0.jar",
+          "size": 867923,
+          "sha512": "8f5ea1dbd6b8d0d023669207fc3d6fdca9411f8a6275ecd2604efc3711e44b7a796bb12e303a25479b257a379b52e61a349f25bbb276bb8a0c47757e7ef4611a",
+          "sha256": "4f07e6af6da81cb2b65750b3ea1ed904038a402f742979323c90e012473fda74",
+          "sha1": "d2507b54e20f321a9259b6aa36a8dcd05cf68cbe",
+          "md5": "baa73d60742780861b3641e1af381c42"
+        }
+      ]
+    },
+    {
+      "name": "runtimeElements",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.jvm.version": 17,
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "5.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.20"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "forgekit-core-0.5.0.jar",
+          "url": "forgekit-core-0.5.0.jar",
+          "size": 867923,
+          "sha512": "8f5ea1dbd6b8d0d023669207fc3d6fdca9411f8a6275ecd2604efc3711e44b7a796bb12e303a25479b257a379b52e61a349f25bbb276bb8a0c47757e7ef4611a",
+          "sha256": "4f07e6af6da81cb2b65750b3ea1ed904038a402f742979323c90e012473fda74",
+          "sha1": "d2507b54e20f321a9259b6aa36a8dcd05cf68cbe",
+          "md5": "baa73d60742780861b3641e1af381c42"
+        }
+      ]
+    },
+    {
+      "name": "sourcesElements",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "forgekit-core-0.5.0-sources.jar",
+          "url": "forgekit-core-0.5.0-sources.jar",
+          "size": 53198,
+          "sha512": "1b853615a76ebe62339d480478d378218bc5f9ed6ced73879c27427c541d9e0c96c52447732060f20f97a9a0a22613e9acb592a60484ca9a3e84e0ba59b0668c",
+          "sha256": "bfee91d1acce8dfd9719e70ecfd2f575752ed014f21c21bc3b58902091fdfea4",
+          "sha1": "6a4c04565c57bd572cf49fa09999d0f159d79298",
+          "md5": "3e2fa3e5a068911a0d5075199664c833"
+        }
+      ]
+    }
+  ]
+}
