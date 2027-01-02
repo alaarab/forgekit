@@ -88,7 +88,7 @@ by a newer app version.
 ## Files in a repository
 
 `GitFiles` reads and writes single files in one branch, for apps that keep
-their data in a repository. `GitHubClient` implements it. Every write names
+their data in a repository. `GitHubClient` and `GitLabFiles` implement it. Every write names
 the version it replaces and fails with `GitHubError.ShaConflict` when the
 file has changed. Put a `GitWriteGate` in the coroutine context to stop a
 write up to the moment it is sent.
@@ -102,6 +102,11 @@ val tree = files.tree("octo", "notes", head)
 `GitHubDeviceFlow` signs in and renews with an OAuth App's or a GitHub App's
 client ID, without a secret. `GitHubAppAccess` says what a user can do when a
 GitHub App cannot see a repository.
+
+`GitLabFiles` works with gitlab.com and instances of your own, and asks for
+the token before every request so it can renew. `GitLabSignIn` signs in with
+an application ID and PKCE. Its refresh tokens work once: save the new grant
+before using it.
 
 ## Capabilities
 

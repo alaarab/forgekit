@@ -14,6 +14,8 @@
   and lists a GitHub App's installations.
 - `forgekit-core`, the Kotlin library without Android. `forgekit` contains it
   and adds the Keystore credential store. Package and class names stay.
+- Swift and Kotlin read and write files in a GitLab project (`GitLabFiles`)
+  and sign in to any GitLab instance with PKCE (`GitLabSignIn`).
 - `ForgeUI` adds `ForgeLogReader`: sections that fold, error lines to step
   through, search, ranges to copy, and a failed job opens on its failing
   section. `ForgeDiffReader` shows one file inline or side by side, marks the

@@ -371,6 +371,14 @@ For additional GitHub requests, extend
 `GitHubHTTPTransport` and use its public `request` and `get`, so the auth,
 redirect and throttling rules exist once.
 
+## Files in a GitLab project
+
+`GitLabFiles` reads and writes single files in one branch, for apps that keep
+their data in a repository. Every write names the version it replaces and
+throws `GitLabError.conflict` when the file has changed. `GitLabSignIn` signs
+in to gitlab.com or an instance of your own with PKCE and no secret. ForgeKit
+does not store GitLab grants; save both tokens after every renewal.
+
 ## Issue triage
 
 Use `.issueTriage` to show issue editing controls. On GitHub, a custom
