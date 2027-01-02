@@ -53,9 +53,9 @@ final class GitLabTests: XCTestCase {
 
     func testTreeFollowsPagesAndRefusesOneThatMoved() async throws {
         let client = try files()
-        StubURLProtocol.stub("page=1", status: 200, headers: ["X-Next-Page": "2"], body: #"[{"id":"1","type":"blob","path":"a"}]"#)
-        StubURLProtocol.stub("page=2", status: 200, headers: ["X-Next-Page": ""], body: #"[{"id":"2","type":"blob","path":"b"}]"#)
-        StubURLProtocol.stub("page=2", status: 200, headers: ["X-Next-Page": ""], body: #"[{"id":"1","type":"blob","path":"a"}]"#)
+        StubURLProtocol.stub("&page=1", status: 200, headers: ["X-Next-Page": "2"], body: #"[{"id":"1","type":"blob","path":"a"}]"#)
+        StubURLProtocol.stub("&page=2", status: 200, headers: ["X-Next-Page": ""], body: #"[{"id":"2","type":"blob","path":"b"}]"#)
+        StubURLProtocol.stub("&page=2", status: 200, headers: ["X-Next-Page": ""], body: #"[{"id":"1","type":"blob","path":"a"}]"#)
         let tree = try await client.tree(owner: "group", repo: "notes", ref: "tip")
         XCTAssertEqual(tree.map(\.path), ["a", "b"])
         await assertThrows(.invalidResponse) { _ = try await client.tree(owner: "group", repo: "notes", ref: "tip") }
