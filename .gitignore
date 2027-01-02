@@ -3,4 +3,5 @@
 /kotlin/.gradle/
 /kotlin/.kotlin/
 /kotlin/build/
+/kotlin/core/build/
 .DS_Store

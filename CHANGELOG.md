@@ -9,6 +9,11 @@
   diff. These writes report `ForgeSubmissionUncertain` if confirmation is
   lost. Check Swift’s `.lineComments` or Kotlin’s `forge.supportsLineComments`
   before use. Both are off on gitboy.
+- Kotlin reads and writes files in a GitHub repository (`GitFiles`,
+  `GitHubClient`), signs in with GitHub's device flow (`GitHubDeviceFlow`)
+  and lists a GitHub App's installations.
+- `forgekit-core`, the Kotlin library without Android. `forgekit` contains it
+  and adds the Keystore credential store. Package and class names stay.
 
 ## 0.4.0
 

@@ -18,9 +18,25 @@ version in the app module.
 
 ```kotlin
 dependencies {
-    implementation("dev.gitboy:forgekit:0.4.0")
+    implementation("dev.gitboy:forgekit:0.5.0")
 }
 ```
+
+Two artifacts carry the same version. `forgekit-core` is plain Kotlin for any
+JVM 17 project and holds everything but the Android Keystore. `forgekit` is
+the Android library: the core plus `AndroidKeystoreCredentialStore`.
+
+Releases are also plain files on the `maven` branch of this repository.
+
+```kotlin
+maven("https://raw.githubusercontent.com/alaarab/forgekit/maven/") {
+    content { includeGroup("dev.gitboy") }
+}
+```
+
+`scripts/release-kotlin.sh DIRECTORY` adds the current version to a checkout
+of that branch and refuses to replace one that is already there. Apps that
+verify checksums can then rely on a version never changing.
 
 The app owns sign-in UI and account selection. A gitboy app requests a device
 code, displays the user code and opens the validated verification URL, then
@@ -68,6 +84,26 @@ that all accounts in this namespace can be discarded, call
 `AndroidKeystoreCredentialStore.reset()`. It removes the file and key without
 reading the damaged document. An unsupported format may still be readable
 by a newer app version.
+
+## Files in a repository
+
+`GitFiles` reads and writes single files in one branch, for apps that keep
+their data in a repository. `GitHubClient` implements it. Every write names
+the version it replaces and fails with `GitHubError.ShaConflict` when the
+file has changed. Put a `GitWriteGate` in the coroutine context to stop a
+write up to the moment it is sent.
+
+```kotlin
+val files: GitFiles = GitHubClient(token)
+val head = files.freshHeadSha("octo", "notes", "main")
+val tree = files.tree("octo", "notes", head)
+```
+
+`GitHubDeviceFlow` signs in and renews with an OAuth App's or a GitHub App's
+client ID, without a secret. `GitHubAppAccess` says what a user can do when a
+GitHub App cannot see a repository.
+
+## Capabilities
 
 Use `Forge.capabilities` to decide which controls to show. Repository lists,
 runners, workflows and runs, pull requests, issues, and notifications use

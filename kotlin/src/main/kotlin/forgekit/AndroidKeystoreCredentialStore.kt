@@ -1,3 +1,5 @@
+@file:OptIn(ForgeKitInternal::class)
+
 package forgekit
 
 import android.content.Context
@@ -12,8 +14,6 @@ import java.io.RandomAccessFile
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
-import java.time.Duration
-import java.time.Instant
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -21,71 +21,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
-@Serializable
-data class ForgeCredential(
-    val host: ForgeHost,
-    val token: String,
-    val user: ForgeUser? = null,
-    val scopes: List<String> = emptyList(),
-    val expiresAt: String? = null,
-    val source: Source = Source.personalToken,
-    val refreshToken: String? = null,
-    val refreshExpiresAt: String? = null,
-    val refreshInProgress: String? = null,
-    val refreshStartedAt: String? = null,
-    val serverExpiresAt: String? = null,
-) {
-    @Serializable
-    enum class Source { personalToken, deviceFlow }
-
-    fun isExpired(at: Instant = Instant.now()): Boolean = expiresAt.instant()?.let { it <= at } ?: false
-
-    fun expiresSoon(withinSeconds: Long = 60, at: Instant = Instant.now()): Boolean =
-        expiresAt.instant()?.let { Duration.between(at, it) <= Duration.ofSeconds(withinSeconds.coerceAtLeast(0)) } ?: false
-
-    init {
-        require(token.isNotBlank() && token.none { it.isWhitespace() || it.isISOControl() }) { "Invalid forge token." }
-    }
-
-    override fun toString(): String = "ForgeCredential(host=${host.id}, source=$source)"
-}
-
-@Serializable
-data class ForgeAccountID(val host: ForgeHost, val login: String)
-
-internal fun ForgeCredential.account() = ForgeAccountID(host, user?.login?.lowercase()?.ifBlank { "" } ?: "")
-
-internal fun List<ForgeCredential>.saving(credential: ForgeCredential): List<ForgeCredential> {
-    val account = credential.account()
-    return filterNot {
-        val stored = it.account()
-        stored == account || (stored.host == account.host && stored.login.isEmpty())
-    } + credential
-}
-
-interface ForgeCredentialStore {
-    /** Override for atomic comparison when multiple clients share a store. */
-    suspend fun replace(expected: ForgeCredential, replacement: ForgeCredential?) {
-        if (read(expected.account()) != expected) throw ForgeSessionError.Storage()
-        if (replacement == null) remove(expected.account()) else save(replacement)
-    }
-
-    suspend fun save(credential: ForgeCredential)
-    suspend fun read(host: ForgeHost): ForgeCredential?
-    suspend fun read(account: ForgeAccountID): ForgeCredential?
-    suspend fun accounts(host: ForgeHost? = null): List<ForgeAccountID>
-    suspend fun setDefault(account: ForgeAccountID)
-    suspend fun remove(account: ForgeAccountID)
-    suspend fun delete(host: ForgeHost)
-}
-
-/** This namespace cannot be read with the stored data and key. Never reset automatically. */
-class CredentialStoreCorrupt : IOException("The saved forge credentials cannot be recovered.")
-
-/** Access failed. Keep the file and retry when storage and the Keystore are available. */
-class CredentialStoreUnavailable(cause: Throwable) : IOException("The forge credential store is unavailable.", cause)
+/** The saved document's format. Older and newer versions read each other's files. */
+private val credentialJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 internal interface CredentialFile {
     fun <T> access(action: () -> T): T = action()
@@ -111,7 +50,7 @@ class AndroidKeystoreCredentialStore internal constructor(
         AndroidCredentialKeys,
     )
 
-    internal val generation: Long get() = changes.get()
+    override val generation: Long get() = changes.get()
 
     /** Permanently discard every account in this namespace, even when it cannot be decrypted. */
     suspend fun reset() = storage {
@@ -201,7 +140,7 @@ class AndroidKeystoreCredentialStore internal constructor(
         cipher.updateAAD(alias.toByteArray())
         val plaintext = cipher.doFinal(bytes, 13, bytes.size - 13)
         return try {
-            forgeJson.decodeFromString<List<ForgeCredential>>(plaintext.decodeToString())
+            credentialJson.decodeFromString<List<ForgeCredential>>(plaintext.decodeToString())
         } catch (_: IllegalArgumentException) {
             throw CredentialStoreCorrupt()
         } finally {
@@ -213,7 +152,7 @@ class AndroidKeystoreCredentialStore internal constructor(
         val cipher = Cipher.getInstance(transformation)
         cipher.init(Cipher.ENCRYPT_MODE, keys.key(alias, create = true) ?: throw IOException("Missing credential key."))
         cipher.updateAAD(alias.toByteArray())
-        val plaintext = forgeJson.encodeToString(credentials).toByteArray()
+        val plaintext = credentialJson.encodeToString(credentials).toByteArray()
         val encrypted = try { cipher.doFinal(plaintext) } finally { plaintext.fill(0) }
         check(cipher.iv.size == 12)
         val record = byteArrayOf(formatVersion) + cipher.iv + encrypted
